@@ -13,6 +13,6 @@
 - 开发模式 runtime-driven-development：由真实 Gradle 与原场景提供反馈，生产与测试组织变更运行完整 build。
 - 同一 Java 目标共享同一生产编译输出；Java8 和 Java21 编译同源实现。
 - 真实桌面、字体、媒体和生命周期验收保留；测试只消费独立 Core 验证与广场坐标，不进入正式发行。
-- push、tag、release 与游戏 runClient/runServer 需要另行授权。
+- 涉及 Minecraft 宿主组合时主动使用 agent SDK 实机验证；本地测试部署、测试用 runClient/runServer 及 SDK 自主调整继承工作站长期授权。push、tag、release 需要另行授权。
 
 构建入口为 [Gradle 脚本](<build.gradle>)：传入 -PuilibVersion 与 -PuilibRepository 后执行 build；publishWorkspace 写入该本地 Maven 仓。任务细节见 [验证声明](<gradle/verification.gradle>)与[桌面声明](<gradle/desktop.gradle>)。临时记录与日志放在忽略的 .superpowers/platform-build/，正式行为只在 specs/ 维护。
