@@ -12,15 +12,25 @@ plugins {
 apply plugin: 'com.gradleup.shadow'
 ext.platformShadowJar = ShadowJar
 
-// 本地组合由工作站init脚本提供项目属性，独立构建读取-P与工程默认值。
-version = findProperty('uilibVersion') ?: '5.0.0-beta1'
+apply from: 'gradle/git-version.gradle'
+tasks.withType(AbstractArchiveTask).configureEach {
+    archiveVersion.set(providers.provider { project.version.toString() })
+}
 // 按主版本选择默认Maven group，调用方可用uilibGroup显式指定。
 group = findProperty('uilibGroup') ?: (version.toString().tokenize('.')[0].toInteger() >= 5 ? 'asia.quanhuzeyu.uilib' : 'club.heiqi.uilib')
-def uilibGroup = project.group.toString()
+// Core 依赖版本独立声明；uilibVersion 只保留为旧调用方的依赖版本别名。
+ext.uilibCoreVersion = (findProperty('uilibCoreVersion') ?: findProperty('uilibDependencyVersion') ?: findProperty('uilibVersion') ?: '5.0.0-beta5').toString()
+ext.uilibCoreGroup = (findProperty('uilibCoreGroup') ?: findProperty('uilibGroup') ?: (uilibCoreVersion.tokenize('.')[0].toInteger() >= 5 ? 'asia.quanhuzeyu.uilib' : 'club.heiqi.uilib')).toString()
+tasks.named('versionInfo') {
+    doLast {
+        println('QZ_UILIB_CORE_VERSION=' + project.uilibCoreVersion)
+        println('QZ_UILIB_CORE_TAG=' + (project.findProperty('uilibCoreTag') ?: project.uilibCoreVersion))
+    }
+}
 java { toolchain.languageVersion = JavaLanguageVersion.of(21) }
 repositories {
     if (findProperty('uilibRepository')) {
-        maven { url = uri(findProperty('uilibRepository')); content { includeGroup uilibGroup } }
+        maven { url = uri(findProperty('uilibRepository')); content { includeGroup uilibCoreGroup } }
     }
     maven { name = 'mojang'; url = uri('https://libraries.minecraft.net/'); content { includeGroup 'org.lwjgl.lwjgl'; includeModule 'com.ibm.icu', 'icu4j' } }
     mavenCentral()
@@ -30,12 +40,12 @@ configurations {
     gallery; coreVerification; coreContent
 }
 dependencies {
-    coreDevelopment8("${uilibGroup}:core:${version}:development-java8") { transitive = false }
-    coreDevelopment21("${uilibGroup}:core:${version}:development") { transitive = false }
-    coreRuntime8("${uilibGroup}:core:${version}:java8") { transitive = false }
-    coreRuntime21("${uilibGroup}:core:${version}") { transitive = false }
-    gallery("${uilibGroup}:gallery:${version}") { transitive = false }
-    coreVerification("${uilibGroup}:core-verification:${version}") { transitive = false }
+    coreDevelopment8("${uilibCoreGroup}:core:${uilibCoreVersion}:development-java8") { transitive = false }
+    coreDevelopment21("${uilibCoreGroup}:core:${uilibCoreVersion}:development") { transitive = false }
+    coreRuntime8("${uilibCoreGroup}:core:${uilibCoreVersion}:java8") { transitive = false }
+    coreRuntime21("${uilibCoreGroup}:core:${uilibCoreVersion}") { transitive = false }
+    gallery("${uilibCoreGroup}:gallery:${uilibCoreVersion}") { transitive = false }
+    coreVerification("${uilibCoreGroup}:core-verification:${uilibCoreVersion}") { transitive = false }
     coreContent 'com.ibm.icu:icu4j:76.1'
     coreContent 'org.yaml:snakeyaml:2.4'
     coreContent 'org.commonmark:commonmark:0.21.0'

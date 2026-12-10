@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '已存在的 Platform 与 Core 发布 tag，例如 5.0.0-beta1 或 v5.0.0-beta1'
+        description: '已存在的 Platform annotated 发布 tag，例如 5.0.0-beta5'
         required: true
         type: string
       confirm:
@@ -28,14 +28,15 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       commit: ${{ steps.version.outputs.commit }}
+      core_version: ${{ steps.version.outputs.core_version }}
+      core_tag: ${{ steps.version.outputs.core_tag }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: refs/tags/${{ inputs.tag }}
           fetch-depth: 0
           persist-credentials: false
-      - name: 校验 tag、确认短语与版本
-        id: version
+      - name: 校验发布确认
         shell: bash
         env:
           INPUT_TAG: ${{ inputs.tag }}
@@ -43,39 +44,10 @@ jobs:
         run: |
           set -euo pipefail
           TAG="$INPUT_TAG"
-          if [[ ! "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-](alpha|beta|rc)[.-]?[0-9]+)?$ ]]; then
-            echo "tag 格式无效：$TAG" >&2; exit 1
-          fi
           if [[ "$INPUT_CONFIRM" != "PUBLISH $TAG" ]]; then
-            echo "确认短语不匹配：需要 PUBLISH $TAG" >&2; exit 1
-          fi
-          VERSION="${TAG#v}"
-          DECLARED="$(sed -n 's/^uilibVersion=//p' gradle.properties | tr -d '\r')"
-          if [[ "$DECLARED" != "$VERSION" ]]; then
-            echo "gradle.properties 版本 $DECLARED 与 tag $TAG 不一致" >&2; exit 1
-          fi
-          git fetch --force --tags origin
-          if [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" != "$(git rev-parse HEAD)" ]]; then
-            echo "tag $TAG 未指向本次检出的提交" >&2; exit 1
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: 下载同 tag Core Maven ZIP
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CORE_TAG: ${{ inputs.tag }}
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          rm -rf .release
-          mkdir -p .release/core .release/maven
-          if ! gh release download "$CORE_TAG" --repo QuanhuZeYu/Qz-UILib-Core \
-            --pattern "qz-uilib-core-$VERSION-maven.zip" --dir .release/core --clobber; then
-            echo "需要先发布 Core $CORE_TAG 的同版本 Maven ZIP（发布顺序 Core → Platform）" >&2
+            echo "确认短语不匹配：需要 PUBLISH $TAG" >&2
             exit 1
           fi
-          python -m zipfile -e ".release/core/qz-uilib-core-$VERSION-maven.zip" .release/maven
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -86,14 +58,49 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: true
-      - name: 无凭据完整构建
+      - name: 校验 Git 发布版本与 Core 来源
+        id: version
         shell: bash
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          REPOSITORY="$(cygpath -w "$PWD/.release/maven")"
-          ./gradlew build "-PuilibVersion=$VERSION" "-PuilibRepository=$REPOSITORY" --no-daemon --console=plain
+          VERSION_OUTPUT="$(./gradlew verifyReleaseVersion versionInfo "-PreleaseTag=$INPUT_TAG" --no-daemon --console=plain -q)"
+          printf '%s\n' "$VERSION_OUTPUT"
+          VERSION="$(printf '%s\n' "$VERSION_OUTPUT" | sed -n 's/^QZ_VERSION=//p' | tr -d '\r')"
+          CORE_VERSION="$(printf '%s\n' "$VERSION_OUTPUT" | sed -n 's/^QZ_UILIB_CORE_VERSION=//p' | tr -d '\r')"
+          CORE_TAG="$(printf '%s\n' "$VERSION_OUTPUT" | sed -n 's/^QZ_UILIB_CORE_TAG=//p' | tr -d '\r')"
+          test -n "$VERSION" && test -n "$CORE_VERSION" && test -n "$CORE_TAG"
+          if [[ "${CORE_TAG#v}" != "$CORE_VERSION" ]]; then
+            echo "Core tag $CORE_TAG 与 Core 依赖版本 $CORE_VERSION 不一致" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "core_version=$CORE_VERSION" >> "$GITHUB_OUTPUT"
+          echo "core_tag=$CORE_TAG" >> "$GITHUB_OUTPUT"
+          echo "CORE_VERSION=$CORE_VERSION" >> "$GITHUB_ENV"
+          echo "CORE_TAG=$CORE_TAG" >> "$GITHUB_ENV"
+      - name: 下载声明的 Core Maven ZIP
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rm -rf build/ci/core build/ci/maven
+          mkdir -p build/ci/core build/ci/maven
+          if ! gh release download "$CORE_TAG" --repo QuanhuZeYu/Qz-UILib-Core \
+            --pattern "qz-uilib-core-$CORE_VERSION-maven.zip" --dir build/ci/core --clobber; then
+            echo "需要先发布 Core $CORE_TAG 的 $CORE_VERSION Maven ZIP（发布顺序 Core → Platform）" >&2
+            exit 1
+          fi
+          python -m zipfile -e "build/ci/core/qz-uilib-core-$CORE_VERSION-maven.zip" build/ci/maven
+      - name: 无凭据完整构建
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPOSITORY="$(cygpath -w "$PWD/build/ci/maven")"
+          ./gradlew build "-PuilibCoreVersion=$CORE_VERSION" "-PuilibRepository=$REPOSITORY" --no-daemon --console=plain
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -107,7 +114,7 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          echo "Platform Central 无凭据构建失败：查看失败步骤日志与可用的 platform-central-build-results 报告。Core ZIP 缺失时先完成同 tag、同版本 Core Release（Core → Platform）。" >> "$GITHUB_STEP_SUMMARY"
+          echo "Platform Central 无凭据构建失败：查看失败步骤日志与可用的 platform-central-build-results 报告。Core ZIP 缺失时先发布声明的 Core 依赖（Core → Platform）。" >> "$GITHUB_STEP_SUMMARY"
   publish:
     needs: build
     runs-on: windows-latest
@@ -118,22 +125,22 @@ jobs:
           ref: ${{ needs.build.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
-      - name: 下载同 tag Core Maven ZIP
+      - name: 下载声明的 Core Maven ZIP
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          CORE_TAG: ${{ inputs.tag }}
-          VERSION: ${{ needs.build.outputs.version }}
+          CORE_TAG: ${{ needs.build.outputs.core_tag }}
+          CORE_VERSION: ${{ needs.build.outputs.core_version }}
         run: |
           set -euo pipefail
-          rm -rf .release
-          mkdir -p .release/core .release/maven
+          rm -rf build/ci/core build/ci/maven
+          mkdir -p build/ci/core build/ci/maven
           if ! gh release download "$CORE_TAG" --repo QuanhuZeYu/Qz-UILib-Core \
-            --pattern "qz-uilib-core-$VERSION-maven.zip" --dir .release/core --clobber; then
-            echo "需要先发布 Core $CORE_TAG 的同版本 Maven ZIP（发布顺序 Core → Platform）" >&2
+            --pattern "qz-uilib-core-$CORE_VERSION-maven.zip" --dir build/ci/core --clobber; then
+            echo "需要先发布 Core $CORE_TAG 的 $CORE_VERSION Maven ZIP（发布顺序 Core → Platform）" >&2
             exit 1
           fi
-          python -m zipfile -e ".release/core/qz-uilib-core-$VERSION-maven.zip" .release/maven
+          python -m zipfile -e "build/ci/core/qz-uilib-core-$CORE_VERSION-maven.zip" build/ci/maven
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -147,7 +154,8 @@ jobs:
       - name: 签名并上传 Central Portal
         shell: bash
         env:
-          VERSION: ${{ needs.build.outputs.version }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          CORE_VERSION: ${{ needs.build.outputs.core_version }}
           ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
           ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_IN_MEMORY_KEY }}
@@ -155,9 +163,9 @@ jobs:
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_IN_MEMORY_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          REPOSITORY="$(cygpath -w "$PWD/.release/maven")"
-          ./gradlew build "-PuilibVersion=$VERSION" "-PuilibRepository=$REPOSITORY" --no-daemon --console=plain
-          ./gradlew publishToMavenCentral "-PuilibVersion=$VERSION" "-PuilibRepository=$REPOSITORY" --no-daemon --console=plain
+          REPOSITORY="$(cygpath -w "$PWD/build/ci/maven")"
+          ./gradlew verifyReleaseVersion build "-PreleaseTag=$RELEASE_TAG" "-PuilibCoreVersion=$CORE_VERSION" "-PuilibRepository=$REPOSITORY" --no-daemon --console=plain
+          ./gradlew publishToMavenCentral "-PreleaseTag=$RELEASE_TAG" "-PuilibCoreVersion=$CORE_VERSION" "-PuilibRepository=$REPOSITORY" --no-daemon --console=plain
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -171,7 +179,7 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          echo "Platform Central 签名上传失败：查看失败步骤日志与可用的 platform-central-publish-results 报告。Core ZIP 缺失时先完成同 tag、同版本 Core Release（Core → Platform）。" >> "$GITHUB_STEP_SUMMARY"
+          echo "Platform Central 签名上传失败：查看失败步骤日志与可用的 platform-central-publish-results 报告。Core ZIP 缺失时先发布声明的 Core 依赖（Core → Platform）。" >> "$GITHUB_STEP_SUMMARY"
   release:
     if: inputs.deploymentId != ''
     runs-on: ubuntu-latest

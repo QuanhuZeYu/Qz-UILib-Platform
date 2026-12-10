@@ -30,6 +30,9 @@ def formalDependency = { node, String artifact, String classifier = null, String
     if (classifier != null) dependency.appendNode('classifier', classifier)
     dependency.appendNode('scope', scope)
 }
+def coreDependency = { node, String artifact, String classifier = null ->
+    formalDependency(node, artifact, classifier, 'compile', project.uilibCoreGroup, project.uilibCoreVersion)
+}
 def javadocJar = { String taskName, String baseName, javadocTask ->
     tasks.register(taskName, Jar) {
         archiveBaseName = baseName; archiveClassifier = 'javadoc'; from javadocTask
@@ -65,7 +68,7 @@ platformModules.each { module, name ->
             pomMetadata(delegate, name, 'Platform 正式适配；Java8 classifier 消费者显式选择同目标的上游产物。')
             withXml {
                 def dependencies = asNode().appendNode('dependencies')
-                formalDependency(dependencies,'core')
+                coreDependency(dependencies, 'core')
                 if (module == 'lwjgl2' || module == 'lwjgl3') formalDependency(dependencies,'gl-renderer')
                 if (module == 'lwjgl2') formalDependency(dependencies,'lwjgl',null,'provided','org.lwjgl.lwjgl','2.9.4-nightly-20150209')
                 if (module == 'lwjgl3') ['lwjgl','lwjgl-opengl'].each { formalDependency(dependencies,it,null,'provided','org.lwjgl','3.4.2') }
@@ -113,7 +116,8 @@ publishing {
                 pomMetadata(delegate, 'desktop', '独立桌面宿主与分发产物。')
                 withXml {
                     def dependencies = asNode().appendNode('dependencies')
-                    ['core','font-adapter','media-adapter'].each { formalDependency(dependencies,it) }
+                    coreDependency(dependencies, 'core')
+                    ['font-adapter','media-adapter'].each { formalDependency(dependencies,it) }
                 }
             }
         }
@@ -125,7 +129,9 @@ publishing {
                 pomMetadata(delegate, 'platform-verification', 'Platform 测试消费者，不进入正式发行。')
                 withXml {
                     def dependencies = asNode().appendNode('dependencies')
-                    formalDependency(dependencies,'core','java8'); formalDependency(dependencies,'core-verification'); formalDependency(dependencies,'gallery')
+                    coreDependency(dependencies, 'core', 'java8')
+                    coreDependency(dependencies, 'core-verification')
+                    coreDependency(dependencies, 'gallery')
                     formalDependency(dependencies,'asm-commons',null,'runtime','org.ow2.asm','9.8')
                     platformModules.values().each { formalDependency(dependencies,it,'java8') }
                 }
@@ -176,7 +182,7 @@ tasks.withType(PublishToMavenRepository).matching { it.repository?.name == 'Rele
 tasks.register('releaseAssets', Zip) {
     group = 'publishing'; description = '把本次版本的 Maven 布局写成固定名发布 ZIP'
     dependsOn tasks.withType(PublishToMavenRepository).matching { it.repository?.name == 'ReleaseStage' }
-    archiveFileName = "qz-uilib-platform-${version}-maven.zip"
+    archiveFileName = "qz-uilib-platform-${project.version}-maven.zip"
     destinationDirectory = layout.buildDirectory.dir('release')
     from releaseStage
     if (signingInMemoryKey) dependsOn tasks.withType(org.gradle.plugins.signing.Sign)

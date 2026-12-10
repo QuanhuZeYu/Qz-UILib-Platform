@@ -8,7 +8,11 @@ on:
   workflow_dispatch:
     inputs:
       uilib_version:
-        description: 'UILib 版本；留空使用 gradle.properties'
+        description: '兼容的 Core 依赖版本；优先使用 uilib_core_version'
+        required: false
+        type: string
+      uilib_core_version:
+        description: 'Core 依赖版本；留空使用构建声明'
         required: false
         type: string
       uilib_core_tag:
@@ -16,7 +20,7 @@ on:
         required: false
         type: string
       uilib_repository:
-        description: '可选显式 Maven URL；留空则下载同 tag 的 Core Maven ZIP'
+        description: '可选显式 Maven URL；留空则按 Core tag 下载 Maven ZIP'
         required: false
         type: string
 permissions:
@@ -30,25 +34,49 @@ jobs:
     timeout-minutes: 60
     env:
       INPUT_VERSION: ${{ inputs.uilib_version }}
+      INPUT_CORE_VERSION: ${{ inputs.uilib_core_version }}
       INPUT_CORE_TAG: ${{ inputs.uilib_core_tag }}
       EXPLICIT_REPOSITORY: ${{ inputs.uilib_repository }}
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: |
+            8
+            21
+            25
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          # 默认分支push写入缓存，PR、其他分支与手动来源只读。
+          cache-read-only: ${{ github.event_name != 'push' || github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
       - name: 解析版本与 Core 来源
         shell: bash
         run: |
           set -euo pipefail
-          VERSION="${INPUT_VERSION:-$(sed -n 's/^uilibVersion=//p' gradle.properties | tr -d '\r')}"
-          CORE_TAG="${INPUT_CORE_TAG:-$(sed -n 's/^uilibCoreTag=//p' gradle.properties | tr -d '\r')}"
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-](alpha|beta|rc)[.-]?[0-9]+)?$ ]]; then
-            echo "版本格式无效：$VERSION" >&2; exit 1
+          VERSION_ARGS=()
+          CORE_VERSION_INPUT="${INPUT_CORE_VERSION:-$INPUT_VERSION}"
+          if [[ -n "$CORE_VERSION_INPUT" ]]; then
+            VERSION_ARGS+=("-PuilibCoreVersion=$CORE_VERSION_INPUT")
           fi
-          if [[ -z "$EXPLICIT_REPOSITORY" && "${CORE_TAG#v}" != "$VERSION" ]]; then
-            echo "Core tag $CORE_TAG 与版本 $VERSION 不一致；必须先准备同版本 Core Release" >&2; exit 1
+          if [[ -n "$INPUT_CORE_TAG" ]]; then
+            VERSION_ARGS+=("-PuilibCoreTag=$INPUT_CORE_TAG")
+          fi
+          VERSION_OUTPUT="$(./gradlew versionInfo "${VERSION_ARGS[@]}" --no-daemon --console=plain -q)"
+          printf '%s\n' "$VERSION_OUTPUT"
+          VERSION="$(printf '%s\n' "$VERSION_OUTPUT" | sed -n 's/^QZ_VERSION=//p' | tr -d '\r')"
+          CORE_VERSION="$(printf '%s\n' "$VERSION_OUTPUT" | sed -n 's/^QZ_UILIB_CORE_VERSION=//p' | tr -d '\r')"
+          CORE_TAG="$(printf '%s\n' "$VERSION_OUTPUT" | sed -n 's/^QZ_UILIB_CORE_TAG=//p' | tr -d '\r')"
+          test -n "$VERSION" && test -n "$CORE_VERSION" && test -n "$CORE_TAG"
+          if [[ -z "$EXPLICIT_REPOSITORY" && "${CORE_TAG#v}" != "$CORE_VERSION" ]]; then
+            echo "Core tag $CORE_TAG 与 Core 依赖版本 $CORE_VERSION 不一致" >&2
+            exit 1
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "CORE_VERSION=$CORE_VERSION" >> "$GITHUB_ENV"
           echo "CORE_TAG=$CORE_TAG" >> "$GITHUB_ENV"
       - name: 检查上游 Release 就绪状态
         id: upstreams
@@ -61,38 +89,25 @@ jobs:
           node <<'NODE'
           process.env.UPSTREAM_RELEASES = JSON.stringify([{
             repo: 'QuanhuZeYu/Qz-UILib-Core', tag: process.env.CORE_TAG,
-            asset: 'qz-uilib-core-' + process.env.VERSION + '-maven.zip'
+            asset: 'qz-uilib-core-' + process.env.CORE_VERSION + '-maven.zip'
           }]);
           require('./.github/scripts/upstream-ready.cjs');
           NODE
-      - name: 下载同 tag Core Maven ZIP
+      - name: 下载声明的 Core Maven ZIP
         if: steps.upstreams.outputs.ready == 'true' && env.EXPLICIT_REPOSITORY == ''
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          rm -rf .release
-          mkdir -p .release/core .release/maven
+          rm -rf build/ci/core build/ci/maven
+          mkdir -p build/ci/core build/ci/maven
           if ! gh release download "$CORE_TAG" --repo QuanhuZeYu/Qz-UILib-Core \
-            --pattern "qz-uilib-core-$VERSION-maven.zip" --dir .release/core --clobber; then
-            echo "需要先发布 Core $CORE_TAG 的同版本 Maven ZIP（发布顺序 Core → Platform）" >&2
+            --pattern "qz-uilib-core-$CORE_VERSION-maven.zip" --dir build/ci/core --clobber; then
+            echo "需要先发布 Core $CORE_TAG 的 $CORE_VERSION Maven ZIP（发布顺序 Core → Platform）" >&2
             exit 1
           fi
-          python -m zipfile -e ".release/core/qz-uilib-core-$VERSION-maven.zip" .release/maven
-      - uses: actions/setup-java@v4
-        if: steps.upstreams.outputs.ready == 'true'
-        with:
-          distribution: temurin
-          java-version: |
-            8
-            21
-            25
-      - uses: gradle/actions/setup-gradle@v4
-        if: steps.upstreams.outputs.ready == 'true'
-        with:
-          # 默认分支push写入缓存，PR、其他分支与手动来源只读。
-          cache-read-only: ${{ github.event_name != 'push' || github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
+          python -m zipfile -e "build/ci/core/qz-uilib-core-$CORE_VERSION-maven.zip" build/ci/maven
       - name: 完整构建与发布资产
         if: steps.upstreams.outputs.ready == 'true'
         shell: bash
@@ -101,9 +116,9 @@ jobs:
           if [[ -n "$EXPLICIT_REPOSITORY" ]]; then
             REPOSITORY="$EXPLICIT_REPOSITORY"
           else
-            REPOSITORY="$(cygpath -w "$PWD/.release/maven")"
+            REPOSITORY="$(cygpath -w "$PWD/build/ci/maven")"
           fi
-          ./gradlew build releaseAssets "-PuilibVersion=$VERSION" "-PuilibRepository=$REPOSITORY" --no-daemon --console=plain
+          ./gradlew build releaseAssets "-PuilibCoreVersion=$CORE_VERSION" "-PuilibRepository=$REPOSITORY" --no-daemon --console=plain
       - uses: actions/upload-artifact@v4
         if: steps.upstreams.outputs.ready == 'true'
         with:
@@ -124,4 +139,4 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          echo "Platform 构建失败：查看失败步骤日志与可用的 platform-results 报告。Core ZIP 缺失时先完成同版本 Core Release（Core → Platform）。" >> "$GITHUB_STEP_SUMMARY"
+          echo "Platform 构建失败：查看失败步骤日志与可用的 platform-results 报告。Core ZIP 缺失时先发布声明的 Core 依赖（Core → Platform）。" >> "$GITHUB_STEP_SUMMARY"
