@@ -39,6 +39,13 @@ public final class EmbeddedSceneHost implements SceneHost, AutoCloseable {
         if (mediaViews != null) mediaViews.prepareResources();
     }
     @Override public void replay(PaintPlan plan) { renderer.replay(plan, width(), height()); }
+    public club.heiqi.uilib.host.client.gl.GlHostSurfaces hostSurfaces() {
+        return renderer.hostSurfaces();
+    }
+    public void buildPage(club.heiqi.uilib.ui.scene.host.ScenePage page,
+            club.heiqi.uilib.ui.scene.host.ScenePageContext context) {
+        renderer.buildPage(page, context);
+    }
     /** 调用方先关闭原ScenePageSession，接收移除发布，再释放本GPU consumer。 */
     @Override public void close() {
         semanticSnapshot = SceneSemanticSnapshot.EMPTY;

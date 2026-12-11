@@ -273,7 +273,8 @@ public final class DesktopWindow implements SceneHost, AutoCloseable {
             pageServices.onReloadRequested(ignored -> settingsPage.requestReload());
             content = settingsPage;
         }
-        page = own(ScenePageSession.open(domain, this, fonts, content));
+        ScenePage openingContent = content;
+        page = own(ScenePageSession.open(domain, this, fonts, context -> renderer.buildPage(openingContent, context)));
         // ScenePageSession在独立原域操作装配页面；就绪与初始原生快照必须排在它之后。
         domain.enqueue(() -> {
             if (closed || closing) { ready.cancel(false); return; }

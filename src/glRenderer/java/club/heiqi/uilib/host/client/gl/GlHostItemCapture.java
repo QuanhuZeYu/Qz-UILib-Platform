@@ -4,8 +4,9 @@ import static club.heiqi.uilib.host.client.gl.GlTokens.*;
 
 import club.heiqi.uilib.ui.scene.image.ImagePlacement;
 import club.heiqi.uilib.ui.scene.layout.LayoutBox;
+import club.heiqi.uilib.ui.scene.surface.HostSurfaceContent;
 
-/** 透明或带仿射/形状裁剪物品的临时合成面；每次宿主委托后由quad backend立即消费当前外观。
+/** 物品与正式宿主内容共用的临时合成面；每次宿主委托后由quad backend立即消费当前外观。
  * 单个RGBA8 + DEPTH24_STENCIL8面覆盖原分配与局部clip，旧面先释放再调整尺寸。
  */
 final class GlHostItemCapture implements AutoCloseable {
@@ -59,14 +60,28 @@ final class GlHostItemCapture implements AutoCloseable {
         LayoutBox box = new LayoutBox(left, top, Math.toIntExact(Math.max(0L, (long) right - left)),
                 Math.toIntExact(Math.max(0L, (long) bottom - top)));
         if (box.width == 0 || box.height == 0) return new Capture(box, 0);
-        long required = (long) box.width * box.height * 8;
+        return capture(box, box.width, box.height, () ->
+                host.render(image.translated(-box.x, -box.y), new LayoutBox(0, 0, width, height), width, height));
+    }
+
+    Capture captureSurface(HostSurfaceContent content, GlHostSurfaceTarget target, GlHostSurfaceRenderer renderer) {
+        return capture(target.box, target.pixelWidth, target.pixelHeight, () -> {
+            gl.glEnable(GL_DEPTH_TEST);
+            gl.glDepthFunc(GL_LEQUAL);
+            gl.glDepthRange(0, 1);
+            renderer.render(content, target);
+        });
+    }
+
+    private Capture capture(LayoutBox box, int pixelWidth, int pixelHeight, Runnable render) {
+        long required = Math.multiplyExact(Math.multiplyExact((long) pixelWidth, pixelHeight), 8);
         int maximum = gl.glGetInteger(GL_MAX_TEXTURE_SIZE);
-        if (box.width > maximum || box.height > maximum || required > maxBytes)
-            throw new IllegalArgumentException("物品合成超出GL尺寸/字节预算: " + box.width + "x"
-                    + box.height + ", bytes=" + required + ", budget=" + maxBytes);
+        if (pixelWidth > maximum || pixelHeight > maximum || required > maxBytes)
+            throw new IllegalArgumentException("宿主合成超出GL尺寸/字节预算: " + pixelWidth + "x"
+                    + pixelHeight + ", bytes=" + required + ", budget=" + maxBytes);
         if (++generation <= 0) throw new IllegalStateException("物品合成代际耗尽");
         try (TargetScope saved = new TargetScope()) {
-            allocate(box.width, box.height);
+            allocate(pixelWidth, pixelHeight);
             gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
             gl.glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
             gl.glViewport(0, 0, width, height);
@@ -79,9 +94,8 @@ final class GlHostItemCapture implements AutoCloseable {
             gl.glClearBufferfv(GL_COLOR, 0, TRANSPARENT);
             gl.glClearBufferfi(GL_DEPTH_STENCIL, 0, 1, 0);
             // 中间面必须可写alpha；caller的写掩码仅在最终合成时生效，由外层恢复。
-            // HostItems接收完整ImagePlacement与目标尺寸，透明或带变换/形状裁剪时在局部framebuffer绘制。
-            // 宿主自身的 ItemStateScope 继续隔离原版/Forge hook，外层只恢复合成面触碰的状态。
-            host.render(image.translated(-left, -top), new LayoutBox(0, 0, width, height), width, height);
+            // 物品的原生范围与正式 surface 围栏分别隔离委托，合成面只负责目标状态。
+            render.run();
         }
         return new Capture(box, generation);
     }

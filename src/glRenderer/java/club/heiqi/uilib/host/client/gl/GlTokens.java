@@ -51,6 +51,7 @@ public final class GlTokens {
     public static final int GL_FRONT = 1028;
     public static final int GL_FRONT_FACE = 2886;
     public static final int GL_FUNC_ADD = 32774;
+    public static final int GL_LEQUAL = 0x0203;
     public static final int GL_LINEAR = 9729;
     public static final int GL_LINK_STATUS = 35714;
     public static final int GL_MAX_ARRAY_TEXTURE_LAYERS = 35071;

@@ -12,7 +12,8 @@ public interface GlVertexProducer extends AutoCloseable {
     void configure(GlProgramScope scope);
 
     /** 一次上传并按原draw顺序提交，返回实际上传字节数。
-     * 顶点采样读取各点s0/t0至s3/t3，保留裁剪插值；u0/v0/u1/v1供旧矩形入口使用。 */
+     * 顶点采样读取各点s0/t0至s3/t3，颜色读取colorChannel(vertex, channel)，共同保留裁剪插值；
+     * u0/v0/u1/v1及color供旧矩形单色入口使用。 */
     long consume(
             OrderedQuadBatch batch,
             GlProgramScope scope,

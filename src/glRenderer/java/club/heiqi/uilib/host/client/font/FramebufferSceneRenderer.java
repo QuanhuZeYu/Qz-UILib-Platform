@@ -6,6 +6,10 @@ import club.heiqi.uilib.host.client.gl.GlApi;
 import club.heiqi.uilib.host.client.gl.GlPaintPlanRenderer;
 import club.heiqi.uilib.host.client.gl.GlVideoSubmissions;
 import club.heiqi.uilib.host.client.gl.GlVideoResources;
+import club.heiqi.uilib.host.client.gl.GlHostSurfacePage;
+import club.heiqi.uilib.host.client.gl.GlHostSurfaces;
+import club.heiqi.uilib.ui.scene.host.ScenePage;
+import club.heiqi.uilib.ui.scene.host.ScenePageContext;
 
 
 
@@ -35,11 +39,34 @@ public final class FramebufferSceneRenderer implements AutoCloseable {
         this.videos = media == null ? null : new GlVideoResources(owner.gl(), media);
         this.deferredPresentation = deferredPresentation;
     }
+    public GlHostSurfaces hostSurfaces() {
+        return planRenderer().hostSurfaces;
+    }
+
+    /** 页面工厂显式借用当前 consumer；普通 ScenePage 保持原单参入口。 */
+    public void buildPage(ScenePage page, ScenePageContext context) {
+        if (page instanceof GlHostSurfacePage) {
+            ((GlHostSurfacePage) page).build(context, hostSurfaces());
+        } else {
+            page.build(context);
+        }
+    }
+
+    private GlPaintPlanRenderer planRenderer() {
+        if (closed) {
+            throw new IllegalStateException("screen renderer已关闭");
+        }
+        if (renderer == null) {
+            renderer = owner.createPlanRenderer(images == null ? null : images.textures(), videos);
+        }
+        return renderer;
+    }
+
     public void replay(PaintPlan plan, int width, int height) {
         if (closed) throw new IllegalStateException("screen renderer已关闭");
         owner.pumpReady();
         if (width <= 0 || height <= 0) return;
-        if (renderer == null) renderer = owner.createPlanRenderer(images == null ? null : images.textures(), videos);
+        planRenderer();
         GlApi gl = owner.gl(); int[] scissor = new int[4], viewport = new int[4];
         gl.glGetIntegerv(GL_SCISSOR_BOX, scissor); gl.glGetIntegerv(GL_VIEWPORT, viewport);
         LayoutBox visible = FramebufferCoordinates.viewportClip(width, height, gl.glIsEnabled(GL_SCISSOR_TEST), scissor);

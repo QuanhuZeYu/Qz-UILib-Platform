@@ -37,6 +37,7 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
     private final GlImageResources images;
     private final GlApi gl;
     private final GlVideoResources videos;
+    public final GlHostSurfaces hostSurfaces;
     private Prepared replaying;
     private boolean allowReordering;
     private Preparation pendingPreparation;
@@ -85,6 +86,7 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
         this.images = images;
         this.videos = videos;
         this.gl = Objects.requireNonNull(gl, "gl");
+        hostSurfaces = new GlHostSurfaces(gl, images);
         this.programs = Objects.requireNonNull(programs, "programs");
         if (maxDemand < 1) throw new IllegalArgumentException("无效需求预算");
         this.cpu = Objects.requireNonNull(cpu, "cpu");
@@ -236,15 +238,12 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
         pendingPreparation = null;
         if (preparation == null || !preparation.matches(plan, viewport, visibilityContext))
             preparation = new Preparation(plan, viewport, visibilityContext);
-        GlGlyphAtlas.Frame frame =
-                atlas.beginFrameLayers(
-                        preparation.glyphLayers(demand),
-                        !retainPending,
-                        view,
-                        preparation.needsSolid);
+        hostSurfaces.beginFrame();
+        GlGlyphAtlas.Frame frame = null;
         GlImageResources.Frame imageFrame = null;
         GlVideoResources.Frame videoFrame = null;
         try {
+            frame = atlas.beginFrameLayers(preparation.glyphLayers(demand), !retainPending, view, preparation.needsSolid);
             frame.prepare(cpu, budget, retainPending);
             frame.freeze();
             if (images != null) imageFrame = images.prepare(plan);
@@ -257,7 +256,7 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
                 if (command.kind == PaintCommand.Kind.VIDEO) throw new IllegalStateException("缺少视频GL宿主服务");
             return new Prepared(preparation, frame, imageFrame, videoFrame, onClose);
         } catch (RuntimeException | Error failure) {
-            AutoCloseable[] acquired = {videoFrame, imageFrame, frame};
+            AutoCloseable[] acquired = {videoFrame, imageFrame, frame, hostSurfaces::endFrame};
             for (AutoCloseable resource : acquired) if (resource != null) try { resource.close(); }
                 catch (Throwable next) { if (next != failure) failure.addSuppressed(next); }
             throw failure;
@@ -437,7 +436,9 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
         final boolean plainText;
         final long clipped;
         CommandFacts(Preparation preparation, PaintCommand command) {
-            visible = command.effectiveClip().intersect(preparation.viewportClip);
+            SceneClipRegion effective = command.effectiveClip().intersect(preparation.viewportClip);
+            visible = command.kind == PaintCommand.Kind.HOST_SURFACE
+                    ? effective.intersect(SceneClipRegion.rectangle(command.box).transformed(command.transform)) : effective;
             SceneClipRegion drawClip = command.shapeClip.intersect(preparation.viewportClip);
             if (preparation.context != null
                     && (command.sceneGeometry || !command.transform.identity() || !command.shapeClip.unbounded())
@@ -641,6 +642,8 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
             for (AutoCloseable resource : acquired) if (resource != null) try { resource.close(); }
                 catch (Throwable next) { if (failure == null) failure = next; else if (next != failure) failure.addSuppressed(next); }
             textureRefs.clear(); imageRefs.clear(); videoRefs.clear();
+            try { hostSurfaces.endFrame(); }
+                catch (Throwable next) { if (failure == null) failure = next; else if (next != failure) failure.addSuppressed(next); }
             try { if (onClose != null) onClose.run(); }
                 catch (Throwable next) { if (failure == null) failure = next; else if (next != failure) failure.addSuppressed(next); }
             if (failure instanceof Error) throw (Error) failure;
@@ -714,6 +717,7 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
             if (closed) throw new IllegalStateException("回放已结束");
             // 先处理提交边界再判断几何与裁剪，使重排范围限于各呈现组。
             if (command.kind == PaintCommand.Kind.ORDER_BARRIER) { collector.flush(); return; }
+            if (command.kind == PaintCommand.Kind.HOST_SURFACE) collector.flush();
             // Core已将子片段映射到同一页面空间，嵌套回放仅切换当前命令。
             PaintCommand previous = geometryCommand;
             SceneClipRegion previousClip = geometryClip, previousVisible = geometryVisible;
@@ -730,6 +734,7 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
                     case PATH: drawPath(command, clip); break;
                     case VIDEO: drawVideo(command, clip); break;
                     case IMAGE: drawImage(command, clip); break;
+                    case HOST_SURFACE: drawHostSurface(command, clip); break;
                     case IMAGE_BRANCH_OVERLAY: drawImageBranchOverlay(command); break;
                     case TEXT: drawText(command, clip); break;
                 }
@@ -752,7 +757,8 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
                 float x2 = (float) mesh.x(i + 2), y2 = (float) mesh.y(i + 2);
                 collector.add(state, new Quad((float) mesh.x(i), (float) mesh.y(i),
                         (float) mesh.x(i + 1), (float) mesh.y(i + 1), x2, y2, x2, y2,
-                        u, v, u, v, u, v, u, v, 0, command.color));
+                        u, v, u, v, u, v, u, v, 0, command.color,
+                        command.vertexColors == null ? null : command.vertexColors.select(i, i + 1, i + 2, i + 2)));
             }
         }
 
@@ -774,6 +780,25 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
             // VIDEO在同一collector中单独提交，以当前key记录实际成功flush。
             videoSubmitting = video.frame.key;
             try { collector.flush(); } finally { videoSubmitting = null; }
+        }
+
+        private void drawHostSurface(PaintCommand command, LayoutBox clip) {
+            if (context != null) {
+                throw new IllegalStateException("宿主内容只支持 framebuffer scene 回放");
+            }
+            if ((command.color >>> 24) == 0 || !hostSurfaces.active(command.hostSurface)) {
+                return;
+            }
+            GlHostItemCapture.Capture[] captured = {null};
+            delegate(() -> captured[0] = hostSurfaces.capture(command.hostSurface, command.box, command.transform));
+            if (captured[0] == null || !hostSurfaces.active(command.hostSurface)) {
+                return;
+            }
+            LayoutBox box = captured[0].box;
+            collector.add(state(GlQuadRenderer.COLOR_PREMULT, GlHostItemCapture.RESOURCE, captured[0].generation, clip),
+                    new Quad(box.x, box.y, box.width, box.height, 0, 1, 1, 0, 0, command.color));
+            // 单一合成面在本次 barrier 内立即消费，后续宿主命令才可复用。
+            collector.flush();
         }
 
         private void drawImageBranchOverlay(PaintCommand command) {
@@ -1092,13 +1117,16 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
     @Override
     public void close() {
         if (closed) return;
+        hostSurfaces.requireIdle();
         closed = true;
         clearCommandFacts();
         Throwable failure = null;
+        try { hostSurfaces.close(); }
+            catch (Throwable next) { failure = next; }
         AutoCloseable subscription = fontInvalidation;
         fontInvalidation = null;
         try { if (subscription != null) subscription.close(); }
-            catch (Throwable next) { failure = next; }
+            catch (Throwable next) { if (failure == null) failure = next; else if (next != failure) failure.addSuppressed(next); }
         try { quads.close(); }
             catch (Throwable next) { if (failure == null) failure = next; else if (next != failure) failure.addSuppressed(next); }
         if (failure instanceof Error) throw (Error) failure;

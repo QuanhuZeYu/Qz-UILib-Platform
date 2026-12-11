@@ -99,7 +99,16 @@ public final class GlImageResources implements GlQuadRenderer.ResourceProvider, 
         return hostCapture.resolve(generation);
     }
 
-    /** 返回透明物品合成面占用，其GPU预算独立于普通图片纹理与上传预算。 */
+    GlHostItemCapture.Capture captureSurface(club.heiqi.uilib.ui.scene.surface.HostSurfaceContent content,
+            GlHostSurfaceTarget target, GlHostSurfaceRenderer renderer) {
+        check();
+        if (active == null) {
+            throw new IllegalStateException("宿主合成没有所属图像 Frame");
+        }
+        return hostCapture.captureSurface(content, target, renderer);
+    }
+
+    /** 返回物品与宿主内容共用合成面占用，其GPU预算独立于普通图片纹理与上传预算。 */
     public long retainedHostCaptureBytes() {
         check();
         return hostCapture.retainedBytes();

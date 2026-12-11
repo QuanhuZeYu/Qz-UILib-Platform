@@ -689,18 +689,18 @@ public final class GlQuadRenderer implements AutoCloseable {
     }
 
     private void quad(Quad q, float layer) {
-        vertex(q, q.x0, q.y0, q.s0, q.t0, layer);
-        vertex(q, q.x1, q.y1, q.s1, q.t1, layer);
-        vertex(q, q.x2, q.y2, q.s2, q.t2, layer);
-        vertex(q, q.x3, q.y3, q.s3, q.t3, layer);
+        vertex(q, 0, q.x0, q.y0, q.s0, q.t0, layer);
+        vertex(q, 1, q.x1, q.y1, q.s1, q.t1, layer);
+        vertex(q, 2, q.x2, q.y2, q.s2, q.t2, layer);
+        vertex(q, 3, q.x3, q.y3, q.s3, q.t3, layer);
     }
 
-    private void vertex(Quad q, float x, float y, float u, float v, float layer) {
+    private void vertex(Quad q, int vertex, float x, float y, float u, float v, float layer) {
         staging.putFloat(x).putFloat(y).putFloat(u).putFloat(v).putFloat(layer);
-        staging.putFloat((q.color >>> 16 & 255) / 255f)
-                .putFloat((q.color >>> 8 & 255) / 255f)
-                .putFloat((q.color & 255) / 255f)
-                .putFloat((q.color >>> 24) / 255f);
+        staging.putFloat(q.colorChannel(vertex, 0))
+                .putFloat(q.colorChannel(vertex, 1))
+                .putFloat(q.colorChannel(vertex, 2))
+                .putFloat(q.colorChannel(vertex, 3));
     }
 
     private void enable(int capability, boolean value) {
