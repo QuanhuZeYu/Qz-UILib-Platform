@@ -68,6 +68,7 @@ final class FfmpegDecoder implements MediaDecoder {
     private boolean demuxEof,closed,videoFlushed,audioFlushed,videoDone,audioDone;
     private final java.util.ArrayDeque<Held> deferred=new java.util.ArrayDeque<>();
     private long deferredBytes,deferredNanos,lastAudioPacketEnd=-1,lastVideoPacketEnd=-1;
+    private long decodedAudioEnd = -1;
     private MediaInputState terminal=MediaInputState.UNKNOWN;
     private volatile MediaInfo info=MediaInfo.UNKNOWN;
 
@@ -276,7 +277,17 @@ final class FfmpegDecoder implements MediaDecoder {
         int result = avcodec_receive_frame(isVideo ? video : audio, frame);
         if (result >= 0) return convert(isVideo);
         if (result == AVERROR_EOF) {
-            if (isVideo) videoDone = true; else audioDone = true;
+            if (isVideo) {
+                videoDone = true;
+            } else {
+                audioDone = true;
+                if (audioFlushed) {
+                    // 包结束时间与 PCM 样本时长的舍入不同。音轨 drain 后按实际输出结算，
+                    // 不等视频读完；无 PCM 时仅保留已知的包端点。
+                    long end = decodedAudioEnd >= 0 ? decodedAudioEnd : lastAudioPacketEnd;
+                    terminal = new MediaInputState(true, true, true, end, lastVideoPacketEnd);
+                }
+            }
         } else if (result != -11) check(result, "avcodec_receive_frame " + (isVideo ? "video" : "audio"));
         return null;
     }
@@ -318,7 +329,9 @@ final class FfmpegDecoder implements MediaDecoder {
         cancellation.check(); // HLS中断可能以EOF传播，取消和同流捕获失败优先于终结事实。
         if(initialIo!=null)initialIo.checkFailure();
         if (result == AVERROR_EOF) {
-            demuxEof = true; terminal = new MediaInputState(true, true, true, lastAudioPacketEnd, lastVideoPacketEnd);
+            demuxEof = true;
+            // 输入已结束，但仍可能有延后的包或 codec 内的音频帧。
+            terminal = new MediaInputState(true, true, true, -1, lastVideoPacketEnd);
             return;
         }
         check(result, "av_read_frame");
@@ -411,7 +424,12 @@ final class FfmpegDecoder implements MediaDecoder {
         ensurePcm(bytes);
         int produced = swr_convert(resample, pcmPlanes, frames, frame.extended_data(), frame.nb_samples());
         check(produced, "swr_convert");
-        return MediaDecoded.audio(pts, rate, outputChannels, pcm.position(0).limit(produced * outputChannels * 2).asByteBuffer());
+        MediaDecoded decoded = MediaDecoded.audio(pts, rate, outputChannels,
+                pcm.position(0).limit(produced * outputChannels * 2).asByteBuffer());
+        if (produced > 0) {
+            decodedAudioEnd = Math.max(decodedAudioEnd, decoded.presentationNanos + decoded.durationNanos);
+        }
+        return decoded;
     }
 
     private void configureResample(int rate, int channels) {
@@ -440,7 +458,8 @@ final class FfmpegDecoder implements MediaDecoder {
         if (audio!=null) avcodec_flush_buffers(audio);
         if (resample!=null) { swr_free(resample); released(CONVERSION); resample=null; }
         clearObserved();clearDeferred(); demuxEof=videoFlushed=audioFlushed=videoDone=audioDone=false;
-        lastAudioPacketEnd=lastVideoPacketEnd=-1;terminal=MediaInputState.UNKNOWN;
+        decodedAudioEnd = lastAudioPacketEnd = lastVideoPacketEnd = -1;
+        terminal = MediaInputState.UNKNOWN;
         av_packet_unref(packet); av_frame_unref(frame);
     }
     private void observeSeekClock(AVPacket value){
