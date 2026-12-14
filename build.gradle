@@ -1,7 +1,10 @@
 import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 
 buildscript {
-    repositories { mavenCentral(); gradlePluginPortal() }
+    repositories {
+        mavenCentral()
+        gradlePluginPortal()
+    }
     dependencies { classpath 'com.gradleup.shadow:shadow-gradle-plugin:9.2.2' }
 }
 plugins {
@@ -30,14 +33,29 @@ tasks.named('versionInfo') {
 java { toolchain.languageVersion = JavaLanguageVersion.of(21) }
 repositories {
     if (findProperty('uilibRepository')) {
-        maven { url = uri(findProperty('uilibRepository')); content { includeGroup uilibCoreGroup } }
+        maven {
+            url = uri(findProperty('uilibRepository'))
+            content { includeGroup uilibCoreGroup }
+        }
     }
-    maven { name = 'mojang'; url = uri('https://libraries.minecraft.net/'); content { includeGroup 'org.lwjgl.lwjgl'; includeModule 'com.ibm.icu', 'icu4j' } }
+    maven {
+        name = 'mojang'
+        url = uri('https://libraries.minecraft.net/')
+        content {
+            includeGroup 'org.lwjgl.lwjgl'
+            includeModule 'com.ibm.icu', 'icu4j'
+        }
+    }
     mavenCentral()
 }
 configurations {
-    coreDevelopment8; coreDevelopment21; coreRuntime8; coreRuntime21
-    gallery; coreVerification; coreContent
+    coreDevelopment8
+    coreDevelopment21
+    coreRuntime8
+    coreRuntime21
+    gallery
+    coreVerification
+    coreContent
 }
 dependencies {
     coreDevelopment8("${uilibCoreGroup}:core:${uilibCoreVersion}:development-java8") { transitive = false }
@@ -58,41 +76,87 @@ dependencies {
 }
 apply from: 'gradle/native-runtime.gradle'
 
-// 同一 Java 目标的消费者共享输出；两种目标始终编译同一份生产源。
-ext.platformModules = [fontAdapter:'font-adapter', glRenderer:'gl-renderer', lwjgl2:'lwjgl2-adapter', lwjgl3:'lwjgl3-adapter', mediaAdapter:'media-adapter']
+// 模块、源码集和制品只在这里配对。两个 Java 目标复用同一份源码，绑定只链接同目标 GL。
+ext.platformModules = [
+    fontAdapter: 'font-adapter',
+    glRenderer: 'gl-renderer',
+    lwjgl2: 'lwjgl2-adapter',
+    lwjgl3: 'lwjgl3-adapter',
+    mediaAdapter: 'media-adapter'
+]
 ext.nativeLicenseResources = file('src/nativeLicenses/resources')
 ext.nativeLicenseDirectory = new File(nativeLicenseResources, 'assets/qz_uilib/licenses/native')
-sourceSets.main { java.setSrcDirs([]); resources.setSrcDirs([]) }
-platformModules.each { module, artifactName ->
-    [8, 21].each { target ->
-        def sourceName = module + (target == 21 ? '21' : '')
-        sourceSets.create(sourceName) {
+ext.platformArtifacts = [:]
+ext.contentPackages = ['com.ibm.icu', 'org.yaml.snakeyaml', 'org.commonmark', 'org.jsoup', 'org.nibor.autolink']
+sourceSets.main {
+    java.setSrcDirs([])
+    resources.setSrcDirs([])
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.compilerArgs += ['-proc:none']
+    options.release = 8
+}
+
+def moduleJar = { String module, String artifactName, int target, sources ->
+    def prefix = module in ['lwjgl2', 'lwjgl3'] ? module + 'Adapter' : module
+    def taskName = prefix + (target == 8 ? 'LegacyJar' : 'Jar')
+    def artifact = tasks.register(taskName, ShadowJar) {
+        group = 'build'
+        archiveBaseName = artifactName
+        archiveClassifier = target == 8 ? 'java8' : ''
+        from sources.output
+        configurations = []
+        enableAutoRelocation = false
+        contentPackages.each { relocate it, 'club.heiqi.uilib.shadow.' + it }
+        from 'LICENSE'
+        from('THIRD-PARTY-NOTICES.md') { into 'META-INF' }
+        exclude 'META-INF/versions/**', 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA', 'module-info.class'
+        duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    }
+    platformArtifacts[artifactName + ':' + target] = artifact
+    tasks.named('assemble') { dependsOn artifact }
+}
+
+[8, 21].each { target ->
+    def suffix = target == 21 ? '21' : ''
+    def core = configurations['coreDevelopment' + target] + configurations.coreContent
+    def modules = [:]
+    platformModules.each { module, artifactName ->
+        def sources = sourceSets.create(module + suffix) {
             java.setSrcDirs(["src/${module}/java"])
             resources.setSrcDirs(["src/${module}/resources"])
-            compileClasspath = configurations[target == 8 ? 'coreDevelopment8' : 'coreDevelopment21'] + configurations.coreContent
+            compileClasspath = core
             runtimeClasspath = output + compileClasspath
+        }
+        modules[module] = sources
+        tasks.named(sources.compileJavaTaskName, JavaCompile) { options.release = target }
+        moduleJar(module, artifactName, target, sources)
+    }
+
+    modules.fontAdapter.compileClasspath += configurations.fontBindings
+    modules.fontAdapter.resources.srcDirs(nativeLicenseResources, layout.buildDirectory.dir('generated/isolated-font'))
+    tasks.named(modules.fontAdapter.processResourcesTaskName) { dependsOn 'packageFontBindings' }
+    modules.lwjgl2.compileClasspath += modules.glRenderer.output + configurations.lwjgl2Bindings
+    modules.lwjgl3.compileClasspath += modules.glRenderer.output + configurations.fontBindings
+    modules.mediaAdapter.compileClasspath += configurations.mediaBindings
+    modules.mediaAdapter.resources.srcDir(layout.buildDirectory.dir('generated/isolated-media'))
+    tasks.named(modules.mediaAdapter.processResourcesTaskName) {
+        dependsOn 'packageMediaBindings'
+        from(nativeLicenseDirectory) {
+            include 'LWJGL-LICENSE.md', 'FreeType-FTL.txt'
+            into 'assets/qz_uilib/licenses/media'
         }
     }
 }
-[8, 21].each { target ->
-    def suffix = target == 21 ? '21' : ''
-    sourceSets['fontAdapter' + suffix].compileClasspath += configurations.fontBindings
-    sourceSets['fontAdapter' + suffix].resources.srcDirs(nativeLicenseResources, layout.buildDirectory.dir('generated/isolated-font'))
-    tasks.named(sourceSets['fontAdapter' + suffix].processResourcesTaskName) { dependsOn 'packageFontBindings' }
-    sourceSets['lwjgl2' + suffix].compileClasspath += sourceSets['glRenderer' + suffix].output + configurations.lwjgl2Bindings
-    sourceSets['lwjgl3' + suffix].compileClasspath += sourceSets['glRenderer' + suffix].output + configurations.fontBindings
-    sourceSets['mediaAdapter' + suffix].compileClasspath += configurations.mediaBindings
-    sourceSets['mediaAdapter' + suffix].resources.srcDir(layout.buildDirectory.dir('generated/isolated-media'))
-    tasks.named(sourceSets['mediaAdapter' + suffix].processResourcesTaskName) {
-        dependsOn 'packageMediaBindings'
-        // 复用随附许可全文，保持媒体资源路径与许可字节。
-        from(nativeLicenseDirectory) { include 'LWJGL-LICENSE.md', 'FreeType-FTL.txt'; into 'assets/qz_uilib/licenses/media' }
-    }
-}
+
 sourceSets.create('desktop') {
     resources.srcDir(nativeLicenseResources)
     compileClasspath = configurations.coreDevelopment21 + configurations.coreContent + configurations.fontBindings + sourceSets.fontAdapter21.output + sourceSets.glRenderer21.output + sourceSets.lwjgl321.output + sourceSets.mediaAdapter21.output
 }
+tasks.named('compileDesktopJava', JavaCompile) { options.release = 21 }
+
 sourceSets.test {
     compileClasspath = configurations.coreDevelopment8 + configurations.coreVerification + configurations.gallery + configurations.coreContent + configurations.fontBindings + sourceSets.fontAdapter.output + sourceSets.glRenderer.output + sourceSets.lwjgl3.output + configurations.testCompileClasspath
     runtimeClasspath = output + compileClasspath + configurations.fontNativeRuntime + configurations.testRuntimeClasspath
@@ -106,39 +170,21 @@ sourceSets.create('lwjgl2Test') {
 sourceSets.create('desktopTest') {
     compileClasspath = configurations.coreDevelopment21 + configurations.coreVerification + configurations.gallery + configurations.coreContent + configurations.fontBindings + sourceSets.fontAdapter21.output + sourceSets.glRenderer21.output + sourceSets.lwjgl321.output + sourceSets.mediaAdapter21.output + sourceSets.desktop.output + sourceSets.mediaTest.output
 }
-tasks.withType(JavaCompile).configureEach {
-    options.encoding = 'UTF-8'; options.compilerArgs += ['-proc:none']
-    options.release = name == 'compileDesktopJava' || name.endsWith('21Java') ? 21 : 8
-}
 tasks.named('jar') { enabled = false }
 tasks.named('shadowJar') { enabled = false }
-tasks.named('test', Test) { failOnNoDiscoveredTests = false; maxHeapSize = '1g' }
-
-// 适配包重定位共同内容引用，内容库由Core产物持有。
-ext.platformArtifacts = [:]
-ext.contentPackages = ['com.ibm.icu', 'org.yaml.snakeyaml', 'org.commonmark', 'org.jsoup', 'org.nibor.autolink']
-platformModules.each { module, artifactName ->
-    [8, 21].each { target ->
-        def taskName = module == 'lwjgl2' ? (target == 8 ? 'lwjgl2AdapterLegacyJar' : 'lwjgl2AdapterJar') : module + (target == 8 ? 'LegacyJar' : 'Jar')
-        if (module == 'lwjgl3') taskName = target == 8 ? 'lwjgl3AdapterLegacyJar' : 'lwjgl3AdapterJar'
-        def artifact = tasks.register(taskName, ShadowJar) {
-            group = 'build'; archiveBaseName = artifactName; archiveClassifier = target == 8 ? 'java8' : ''
-            from sourceSets[module + (target == 21 ? '21' : '')].output
-            configurations = []; enableAutoRelocation = false
-            contentPackages.each { relocate it, 'club.heiqi.uilib.shadow.' + it }
-            from('LICENSE'); from('THIRD-PARTY-NOTICES.md') { into 'META-INF' }
-            exclude 'META-INF/versions/**', 'META-INF/*.SF', 'META-INF/*.RSA', 'META-INF/*.DSA', 'module-info.class'
-            duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-        }
-        platformArtifacts[artifactName + ':' + target] = artifact
-        tasks.named('assemble') { dependsOn artifact }
-    }
+tasks.named('test', Test) {
+    failOnNoDiscoveredTests = false
+    maxHeapSize = '1g'
 }
+
 // 测试消费者只携带本仓测试定义；Core 与共享广场始终经独立坐标供给。
 ext.platformVerification = tasks.register('platformVerificationJar', ShadowJar) {
-    group = 'verification'; archiveBaseName = 'platform-verification'; archiveClassifier = ''
+    group = 'verification'
+    archiveBaseName = 'platform-verification'
+    archiveClassifier = ''
     from sourceSets.test.output, sourceSets.mediaTest.output, sourceSets.lwjgl2Test.output, sourceSets.desktopTest.output
-    configurations = []; enableAutoRelocation = false
+    configurations = []
+    enableAutoRelocation = false
     contentPackages.each { relocate it, 'club.heiqi.uilib.shadow.' + it }
 }
 apply from: 'gradle/desktop.gradle'
