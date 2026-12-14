@@ -1,30 +1,37 @@
 package club.heiqi.uilib.host.desktop;
 
+import org.lwjgl.glfw.GLFWCursorPosCallback;
 import static org.lwjgl.glfw.GLFW.*;
 import static org.lwjgl.opengl.GL11.*;
 import static club.heiqi.uilib.host.desktop.DesktopTestFrames.*;
 import static club.heiqi.uilib.host.desktop.DesktopTestInput.geometry;
 import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.Arrays;
 import java.util.Collections;
-import java.util.Objects;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import javax.imageio.ImageIO;
 import club.heiqi.uilib.host.client.font.FramebufferSceneRenderer;
+import club.heiqi.uilib.ui.config.ConfigDocument;
+import club.heiqi.uilib.ui.config.ConfigKey;
 import club.heiqi.uilib.ui.config.ConfigSchema;
-import club.heiqi.uilib.ui.config.ConfigSession;
-import club.heiqi.uilib.ui.render.batch.BatchingConfiguration;
-import club.heiqi.uilib.ui.reactive.ReactiveDomain;
 import club.heiqi.uilib.ui.scene.host.ScenePageSession;
 import club.heiqi.uilib.ui.reactive.Signal;
 import club.heiqi.uilib.ui.scene.control.SceneButton;
 import club.heiqi.uilib.ui.scene.control.SceneTheme;
+import club.heiqi.uilib.ui.scene.control.ScrollConfiguration;
 import club.heiqi.uilib.ui.scene.control.ThemeConfiguration;
 import club.heiqi.uilib.ui.scene.control.ThemeMode;
+import club.heiqi.uilib.ui.scene.layout.LayoutBox;
+import club.heiqi.uilib.ui.scene.layout.SceneGeometryView;
 import club.heiqi.uilib.ui.scene.layout.Size;
 import club.heiqi.uilib.ui.scene.node.SceneNode;
 import club.heiqi.uilib.ui.scene.semantics.SceneSemanticId;
@@ -34,6 +41,7 @@ import club.heiqi.uilib.ui.scene.semantics.SceneSemantics;
 import club.heiqi.uilib.ui.scene.paint.PaintCommand;
 import club.heiqi.uilib.ui.scene.paint.PaintPlan;
 import club.heiqi.uilib.ui.scene.paint.PaintPlanBuilder;
+import club.heiqi.uilib.ui.scene.text.font.FontResources;
 import club.heiqi.uilib.ui.scene.text.font.glyph.AsyncGlyphRasterizer;
 
 /** 只在desktopTest产物中的有限真实窗口验收；注入已安装回调，原生resize单独取证。 */
@@ -41,14 +49,17 @@ public final class DesktopVerification {
     private static final StringBuilder evidence = new StringBuilder();
     private DesktopVerification() {}
     private static void awaitFontGeneration(DesktopWindow window, long previous) {
-        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
-        while (window.fonts.fonts().generation() == previous && System.nanoTime() < deadline) frames(window, 1);
-        require(window.fonts.fonts().generation() != previous, "字体资源没有完成owner发布");
+        driveUntil(window, () -> window.fonts.fonts().generation() != previous,
+                "字体资源未完成发布，仍为代际 " + previous);
     }
     private static void require(boolean condition, String message) {
         if (!condition) throw new AssertionError(message);
     }
-    private static void pass(String message) { evidence.append("PASS ").append(message).append('\n'); System.out.println("PASS " + message); }
+    private static void pass(String message) {
+        evidence.append("PASS ").append(message).append('\n');
+        System.out.println("PASS " + message);
+    }
+
     public static void main(String[] args) throws Exception {
         Path output = args.length == 0 ? Paths.get("build/desktop/report") : Paths.get(args[0]);
         Files.createDirectories(output);
@@ -61,9 +72,6 @@ public final class DesktopVerification {
             window = DesktopWindow.openWithServices(config, services -> fixture[0] =
                     new DesktopVerificationPage(services.configuration(), services::reloadConfiguration));
             final DesktopWindow w = window;
-            long readyDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
-            while (!w.ready().isDone() && System.nanoTime() < readyDeadline) w.frame();
-            require(w.ready().isDone() && !w.ready().isCompletedExceptionally(), "资源尚未完成owner发布");
             DesktopTestInput input = new DesktopTestInput(w);
             DesktopVerificationPage view = fixture[0];
             require(view.configuration == w.configuration && view.domain == w.domain, "fixture未借用同域真实配置会话");
@@ -76,8 +84,8 @@ public final class DesktopVerification {
             frames(w, 24);
             pass("visible real GLFW window, native OpenGL, 24 production frames");
             w.domain.execute(() -> {
-                require(w.configuration.get(ThemeConfiguration.KEY)==ThemeMode.LIGHT,"新配置主题不是默认浅色");
-                require(view.root.background()==SceneTheme.light().panel,"旧sample.dark压过全局默认浅色");
+                require(w.configuration.get(ThemeConfiguration.KEY) == ThemeMode.LIGHT, "新配置主题不是默认浅色");
+                require(view.root.background() == SceneTheme.light().panel, "旧示例字段压过全局默认浅色");
             });
             settle(w);
             BufferedImage initial = capture(w, w.lastPlan);
@@ -89,15 +97,11 @@ public final class DesktopVerification {
             ImageIO.write(glyphs, "png", output.resolve("glyphs.png").toFile());
             pass("TEXT-only GL readback glyphPixels=" + glyphPixels);
 
-            input.moveTo(view.button);
-            input.mouse.invoke(w.handle(), GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
-            input.mouse.invoke(w.handle(), GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
+            input.enqueue(geometry(w, view.button));
             frames(w, 2);
             w.domain.execute(() -> require(view.counter.get() == 1, "按钮未写入业务signal"));
             pass("installed mouse callback DOWN/UP -> counter signal=1");
-            input.moveTo(view.field);
-            input.mouse.invoke(w.handle(), 0, GLFW_PRESS, 0);
-            input.mouse.invoke(w.handle(), 0, GLFW_RELEASE, 0);
+            input.enqueue(geometry(w, view.field));
             input.key.invoke(w.handle(), GLFW_KEY_A, 0, GLFW_PRESS, GLFW_MOD_CONTROL);
             input.character.invoke(w.handle(), 'A');
             input.character.invoke(w.handle(), 0x1F600);
@@ -120,74 +124,17 @@ public final class DesktopVerification {
             w.domain.execute(() -> require(edited.equals(view.editing.text().get()), "剪切粘贴未恢复文本"));
             pass("installed key/char callbacks -> supplementary Unicode, single space, native clipboard cut/paste/confirm");
 
-            input.moveTo(view.scroll);
-            int beforeScroll = geometry(w, view.scroll).scrollOffset;
-            input.scroll.invoke(w.handle(), 0, -3);
-            frames(w, 2);
-            require(geometry(w, view.scroll).scrollOffset > beforeScroll, "滚轮没有推进核心滚动位置");
-            pass("installed scroll callback -> shared scene geometry scrollOffset=" + geometry(w, view.scroll).scrollOffset);
+            verifyScroll(w, input, view.scroll, ScrollConfiguration.KEY.defaultValue());
             int oldWidth = w.width();
             int callbackCount = w.resizeCallbacks;
-            glfwSetWindowSize(w.handle(), 640, 480);
-            frames(w, 8);
-            require(w.width() != oldWidth && w.resizeCallbacks > callbackCount, "真实native resize未进入宿主");
+            glfwSetWindowSize(w.handle(), oldWidth == 640 ? 720 : 640, 480);
+            driveUntil(w, () -> w.width() != oldWidth && w.resizeCallbacks > callbackCount,
+                    "GLFW 缩放未进入宿主，初始宽度=" + oldWidth);
             require(geometry(w, view.root).box.width == w.width(), "布局与新framebuffer尺寸不一致");
             require(w.page == session && view.builds == 1, "resize重建了页面");
             pass("native GLFW resize callback -> framebuffer=" + w.width() + "x" + w.height() + ", page builds=1");
 
-            // 外部作者经独立核心配置会话写入YAML，窗口通过reload接收。
-            ReactiveDomain writerDomain = ReactiveDomain.direct();
-            long oldGeneration = w.fonts.fonts().generation();
-            Path systemFont = args.length > 1 ? Paths.get(args[1])
-                    : Paths.get(Objects.requireNonNull(System.getenv("WINDIR"), "非Windows请显式提供字体参数"), "Fonts", "segoeui.ttf");
-            Path fixtures = output.resolve("fonts");
-            Files.createDirectories(fixtures);
-            Path selectedFont = fixtures.resolve("selected.ttf").toAbsolutePath();
-            Files.copy(systemFont, selectedFont, StandardCopyOption.REPLACE_EXISTING);
-            writerDomain.execute(() -> {
-                ConfigSession writer = new ConfigSession(writerDomain, ConfigSchema.of(DesktopWindowConfiguration.PROFILE, w.fontCandidates, ThemeConfiguration.KEY, BatchingConfiguration.KEY));
-                try {
-                    writer.load(config);
-                    writer.set(DesktopWindowConfiguration.PROFILE, new DesktopWindowConfiguration.WindowProfile("Desktop reloaded", "Reloaded title 中文", false, 26));
-                    writer.set(ThemeConfiguration.KEY, ThemeMode.DARK);
-                    writer.set(w.fontCandidates, Collections.singletonList("file:" + selectedFont));
-                    writer.save(config);
-                } catch (java.io.IOException failure) { throw new java.io.UncheckedIOException(failure); }
-            });
-            require(!"Desktop reloaded".equals(w.title()), "文件写入前已更新窗口");
-            input.key.invoke(w.handle(), GLFW_KEY_R, 0, GLFW_PRESS, GLFW_MOD_CONTROL);
-            awaitFontGeneration(w, oldGeneration);
-            require("Desktop reloaded".equals(w.title()), "Ctrl+R未更新窗口标题");
-            require(w.fonts.fonts().generation() != oldGeneration, "字体来源未换代");
-            settle(w);
-            PaintPlan reloadedText = titlePlan(w, "Reloaded title 中文");
-            BufferedImage reloaded = capture(w, w.lastPlan);
-            ImageIO.write(reloaded, "png", output.resolve("reloaded.png").toFile());
-            BufferedImage fileGlyphs = capture(w, reloadedText);
-            require(nonBlack(fileGlyphs) > 0, "file候选没有真实文字像素");
-            ImageIO.write(fileGlyphs, "png", output.resolve("file-glyphs.png").toFile());
-            w.domain.execute(() -> {
-                require(view.title.style().size == 26, "配置字号未进入标准控件");
-                require(view.root.background() == SceneTheme.dark().panel, "全局主题未重载，或旧sample.dark覆盖配置");
-                require(view.counter.get() == 1 && edited.equals(view.editing.text().get()), "重载丢失业务/编辑状态");
-            });
-            require(w.page == session && view.builds == 1, "配置重载重建页面");
-            pass("external core YAML write + installed Ctrl+R callback -> title/text/globalTheme/fontSize + file-family source generation, same page");
-            byte[] themeSaved=Files.readAllBytes(config);
-            w.domain.execute(() -> w.configuration.set(ThemeConfiguration.KEY,ThemeMode.LIGHT));frames(w,2);
-            w.domain.execute(() -> require(view.root.background()==SceneTheme.light().panel&&view.title.style().size==26,"全局浅色更新未自动呈现或字号丢失"));
-            w.domain.execute(() -> w.configuration.set(ThemeConfiguration.KEY,ThemeMode.DARK));frames(w,2);
-            w.domain.execute(() -> require(view.root.background()==SceneTheme.dark().panel&&view.counter.get()==1,"全局深色更新未自动呈现或业务状态丢失"));
-            require(w.page==session&&view.builds==1,"全局主题更新重建页面");
-            require(java.util.Arrays.equals(themeSaved,Files.readAllBytes(config)),"内存主题发布隐式写盘");
-            pass("application theme light/dark publishes dynamically to existing sample, legacy dark ignored, fontSize/state preserved, no implicit save");
-            long reloadedGeneration = w.fonts.fonts().generation();
-            input.moveTo(view.reloadButton);
-            input.mouse.invoke(w.handle(), 0, GLFW_PRESS, 0);
-            input.mouse.invoke(w.handle(), 0, GLFW_RELEASE, 0);
-            awaitFontGeneration(w, reloadedGeneration);
-            require(w.fonts.fonts().generation() != reloadedGeneration, "重载按钮未刷新字体来源");
-            pass("standard reload button -> explicit core load and font resource generation");
+            verifyReload(w, input, view, config, prepareFileFont(output, args), edited);
 
             input.focus.invoke(w.handle(), false);
             frames(w, 2);
@@ -205,9 +152,7 @@ public final class DesktopVerification {
             pass("installed focus callback queued after DOWN and before TEXT -> focus cleared, draft unchanged");
             input.focus.invoke(w.handle(), true);
             input.mouse.invoke(w.handle(), 0, GLFW_RELEASE, 0);
-            input.moveTo(view.field);
-            input.mouse.invoke(w.handle(), 0, GLFW_PRESS, 0);
-            input.mouse.invoke(w.handle(), 0, GLFW_RELEASE, 0);
+            input.enqueue(geometry(w, view.field));
             input.key.invoke(w.handle(), GLFW_KEY_END, 0, GLFW_PRESS, 0);
             input.character.invoke(w.handle(), '!');
             input.focus.invoke(w.handle(), false);
@@ -218,9 +163,7 @@ public final class DesktopVerification {
             });
             pass("installed TEXT before focus loss -> committed draft preserved in collection order");
             input.focus.invoke(w.handle(), true);
-            input.moveTo(view.field);
-            input.mouse.invoke(w.handle(), 0, GLFW_PRESS, 0);
-            input.mouse.invoke(w.handle(), 0, GLFW_RELEASE, 0);
+            input.enqueue(geometry(w, view.field));
             input.key.invoke(w.handle(), GLFW_KEY_END, 0, GLFW_PRESS, 0);
             input.character.invoke(w.handle(), '?');
             frames(w, 2);
@@ -257,14 +200,119 @@ public final class DesktopVerification {
             }
         }
     }
+
+    private static void verifyScroll(DesktopWindow window, DesktopTestInput input, SceneNode scroll, int step) {
+        SceneGeometryView.Entry before = geometry(window, scroll);
+        int direction = before.scrollMaximum - before.scrollOffset >= step ? 1 : -1;
+        int expected = before.scrollOffset + direction * step;
+        require(expected >= 0 && expected <= before.scrollMaximum,
+                "滚动区域无法观察完整步长：最大偏移=" + before.scrollMaximum + "，步长=" + step);
+        input.moveTo(scroll);
+        input.scroll.invoke(window.handle(), 0, -direction);
+        frames(window, 1);
+        int actual = geometry(window, scroll).scrollOffset;
+        require(actual == expected, "滚轮步长未生效：起点=" + before.scrollOffset
+                + "，期望偏移=" + expected + "，实际=" + actual);
+        pass("滚轮回调经原页面结算：步长=" + step + "，偏移=" + actual);
+    }
+
+    private static Path prepareFileFont(Path output, String[] args) throws IOException {
+        Path directory = Files.createDirectories(output.resolve("fonts"));
+        Path selected = directory.resolve("selected.ttf").toAbsolutePath().normalize();
+        if (args.length > 1) {
+            Files.copy(Paths.get(args[1]), selected, StandardCopyOption.REPLACE_EXISTING);
+        } else {
+            // 从正式制品提取真实字体，再走用户文件候选路径，避免依赖机器上安装的字体。
+            try (InputStream stream = FontResources.class.getResourceAsStream("/" + FontResources.UI_PATH)) {
+                require(stream != null, "缺少随包界面字体：" + FontResources.UI_PATH);
+                Files.copy(stream, selected, StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
+        return selected;
+    }
+
+    private static void verifyReload(DesktopWindow w, DesktopTestInput input, DesktopVerificationPage view,
+            Path config, Path selectedFont, String edited) throws IOException {
+        ScenePageSession session = w.page;
+        long oldGeneration = w.fonts.fonts().generation();
+        // 只借用真实声明，外部文档独立读写，Ctrl+R 前不能改变窗口会话。
+        ConfigSchema[] schema = new ConfigSchema[1];
+        w.domain.execute(() -> schema[0] = w.configuration.schema());
+        ConfigDocument document = ConfigDocument.read(schema[0], config);
+        int originalStep = document.get(ScrollConfiguration.KEY);
+        int newStep = originalStep == 17 ? 23 : 17;
+        DesktopWindowConfiguration.WindowProfile profile =
+                new DesktopWindowConfiguration.WindowProfile("Desktop reloaded", "Reloaded title 中文", false, 26);
+        Map<ConfigKey<?>, Object> changes = new LinkedHashMap<>();
+        changes.put(DesktopWindowConfiguration.PROFILE, profile);
+        changes.put(ThemeConfiguration.KEY, ThemeMode.DARK);
+        changes.put(ScrollConfiguration.KEY, newStep);
+        changes.put(w.fontCandidates, Collections.singletonList("file:" + selectedFont));
+        document.withAll(changes).write(config);
+        require(w.title().equals(document.get(DesktopWindowConfiguration.PROFILE).title), "外部写盘直接改变了窗口标题");
+        verifyScroll(w, input, view.scroll, originalStep);
+        input.key.invoke(w.handle(), GLFW_KEY_R, 0, GLFW_PRESS, GLFW_MOD_CONTROL);
+        awaitFontGeneration(w, oldGeneration);
+        require(profile.title.equals(w.title()), "Ctrl+R 未更新窗口标题");
+        settle(w);
+        verifyScroll(w, input, view.scroll, newStep);
+        PaintPlan title = titlePlan(w, profile.text);
+        boolean selected = title.commands().stream().flatMap(command -> command.text.lines().stream())
+                .flatMap(line -> line.glyphs().stream())
+                .anyMatch(glyph -> glyph.glyphId != 0 && selectedFont.toString().equals(glyph.source.origin));
+        require(selected, "标题没有使用选择的文件字体：" + selectedFont);
+        Path output = config.getParent();
+        ImageIO.write(capture(w, w.lastPlan), "png", output.resolve("reloaded.png").toFile());
+        BufferedImage glyphs = capture(w, title);
+        require(nonBlack(glyphs) > 0, "文件候选没有真实文字像素");
+        ImageIO.write(glyphs, "png", output.resolve("file-glyphs.png").toFile());
+        w.domain.execute(() -> {
+            require(view.title.style().size == profile.fontSize, "配置字号未进入标准控件");
+            require(view.root.background() == SceneTheme.dark().panel, "全局深色未生效或被旧示例字段覆盖");
+            require(view.counter.get() == 1 && edited.equals(view.editing.text().get()), "重载丢失业务或编辑状态");
+        });
+        require(w.page == session && view.builds == 1, "配置重载重建页面");
+        pass("外部写盘后由 Ctrl+R 更新标题、字号、主题、滚动和实际字形来源，原页面和草稿保留");
+
+        byte[] saved = Files.readAllBytes(config);
+        w.domain.execute(() -> w.configuration.set(ThemeConfiguration.KEY, ThemeMode.LIGHT));
+        frames(w, 2);
+        w.domain.execute(() -> require(view.root.background() == SceneTheme.light().panel
+                && view.title.style().size == profile.fontSize, "浅色更新未自动呈现或字号丢失"));
+        w.domain.execute(() -> w.configuration.set(ThemeConfiguration.KEY, ThemeMode.DARK));
+        frames(w, 2);
+        w.domain.execute(() -> require(view.root.background() == SceneTheme.dark().panel
+                && view.counter.get() == 1, "深色更新未自动呈现或业务状态丢失"));
+        require(w.page == session && view.builds == 1, "主题更新重建页面");
+        require(Arrays.equals(saved, Files.readAllBytes(config)), "内存主题发布隐式写盘");
+        pass("主题切换保留字号和业务状态，未隐式写盘");
+
+        long reloadedGeneration = w.fonts.fonts().generation();
+        input.enqueue(geometry(w, view.reloadButton));
+        awaitFontGeneration(w, reloadedGeneration);
+        pass("重载按钮再次刷新字体来源");
+    }
+
+    private static SceneSemanticSnapshot.Entry semanticTarget(SceneSemanticSnapshot snapshot, LayoutBox box,
+            SceneSemantics.Action action) {
+        SceneSemanticSnapshot.Entry found = null;
+        for (SceneSemanticSnapshot.Entry entry : snapshot.entries) {
+            if (!entry.actions.contains(action) || entry.box == null || entry.offscreen) continue;
+            if (!entry.box.contains(box.x + box.width / 2, box.y + box.height / 2)) continue;
+            require(found == null, "目标区域中出现多个可执行动作：" + action);
+            found = entry;
+        }
+        require(found != null, "目标控件未提供语义动作：" + action);
+        return found;
+    }
+
     private static SceneSemanticRequest verifySemantics(DesktopWindow w, DesktopVerificationPage view) {
         SceneSemanticSnapshot before = CompletableFuture.supplyAsync(w::semantics).join();
         require(!before.entries.isEmpty(), "桌面宿主未发布可跨线程读取的语义快照");
-        SceneSemanticSnapshot.Entry field = before.entries.stream().filter(e -> e.actions.contains(SceneSemantics.Action.SET_TEXT))
-                .findFirst().orElseThrow(() -> new AssertionError("桌面快照缺少原文本字段"));
-        SceneSemanticId button = before.entries.stream().filter(e -> "Count: 1".equals(e.values.name)
-                && e.actions.contains(SceneSemantics.Action.ACTIVATE)).findFirst()
-                .orElseThrow(() -> new AssertionError("桌面快照缺少原计数按钮")).id;
+        SceneSemanticSnapshot.Entry field = semanticTarget(before, DesktopTestInput.hit(geometry(w, view.field)),
+                SceneSemantics.Action.SET_TEXT);
+        SceneSemanticId button = semanticTarget(before, DesktopTestInput.hit(geometry(w, view.button)),
+                SceneSemantics.Action.ACTIVATE).id;
         CompletableFuture<SceneSemanticRequest.Result> focus = CompletableFuture.supplyAsync(() ->
                 w.semantic(SceneSemanticRequest.of(field.id, SceneSemantics.Action.FOCUS))).join();
         CompletableFuture<SceneSemanticRequest.Result> text = w.semantic(SceneSemanticRequest.text(field.id, "语义桌面草稿"));
@@ -301,34 +349,56 @@ public final class DesktopVerification {
     }
     private static void customPageFirstClick(Path config) throws Exception {
         @SuppressWarnings("unchecked") final Signal<Integer>[] clicks = new Signal[1];
-        final double[] nativePosition = new double[2];
+        final SceneNode[] target = new SceneNode[1];
+        final int[] position = new int[2];
         try (DesktopWindow custom = DesktopWindow.open(config, ctx -> {
             clicks[0] = ctx.domain().signal(0);
-            SceneNode button = SceneButton.create(ctx, () -> "Business page", ctx.domain().signal(SceneTheme.dark()),
-                    () -> clicks[0].set(clicks[0].get() + 1));
-            ctx.mount(new SceneNode().size(Size.fill(1), Size.fill(1)).padding(16).add(button));
-            // 异步页面装配时设置native光标，ready发布前由宿主正式采样。
+            target[0] = SceneButton.create(ctx, () -> "Business page", ctx.domain().signal(SceneTheme.dark()),
+                    () -> clicks[0].set(clicks[0].get() + 1)).size(Size.fill(1), Size.fill(1));
+            SceneNode space = new SceneNode().size(Size.fill(1), Size.fill(1));
+            SceneNode root = new SceneNode().size(Size.fill(1), Size.fill(1)).padding(16);
+
+            // 未聚焦时 GLFW 会忽略设置光标请求。移动测试窗口而非用户鼠标，让旧采样落在按钮以外。
             long window = glfwGetCurrentContext();
-            int[] width = new int[1], height = new int[1], fw = new int[1], fh = new int[1];
-            glfwGetWindowSize(window, width, height);
-            glfwGetFramebufferSize(window, fw, fh);
-            glfwSetCursorPos(window, 24.0 * width[0] / fw[0], 24.0 * height[0] / fh[0]);
+            int[] width = new int[1], height = new int[1];
+            int[] left = new int[1], top = new int[1];
             double[] x = new double[1], y = new double[1];
+            glfwGetWindowSize(window, width, height);
+            glfwGetWindowPos(window, left, top);
             glfwGetCursorPos(window, x, y);
-            nativePosition[0] = x[0]; nativePosition[1] = y[0];
-            require(x[0] > 0 && y[0] > 0, "native光标未设置到首击目标区域");
+            boolean bottom = y[0] < height[0] / 2.0;
+            if (bottom) {
+                root.add(space).add(target[0]);
+            } else {
+                root.add(target[0]).add(space);
+            }
+            ctx.mount(root);
+            int row = bottom ? 3 : 1;
+            glfwSetWindowPos(window, left[0] + (int) x[0] - width[0] / 2,
+                    top[0] + (int) y[0] - row * height[0] / 4);
+            glfwGetCursorPos(window, x, y);
+            int[] fw = new int[1], fh = new int[1];
+            glfwGetFramebufferSize(window, fw, fh);
+            position[0] = (int) Math.floor(x[0] * fw[0] / width[0]);
+            position[1] = (int) Math.floor(y[0] * fh[0] / height[0]);
         })) {
+            // 窗口移动产生的原生 MOVE 不得替代 ready 前的光标快照。
+            GLFWCursorPosCallback callback = glfwSetCursorPosCallback(custom.handle(), null);
+            try {
+                ready(custom);
+            } finally {
+                glfwSetCursorPosCallback(custom.handle(), callback);
+            }
+            LayoutBox box = DesktopTestInput.hit(geometry(custom, target[0]));
+            require(box.contains(position[0], position[1]), "首击前提未满足：原生光标=" + position[0] + ","
+                    + position[1] + "，按钮=" + box.x + "," + box.y + " " + box.width + "x" + box.height);
             DesktopTestInput input = new DesktopTestInput(custom);
-            double[] clickX = new double[1], clickY = new double[1];
-            glfwGetCursorPos(custom.handle(), clickX, clickY);
-            input.mouse.invoke(custom.handle(), 0, GLFW_PRESS, 0);
-            input.mouse.invoke(custom.handle(), 0, GLFW_RELEASE, 0);
+            input.mouse.invoke(custom.handle(), GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS, 0);
+            input.mouse.invoke(custom.handle(), GLFW_MOUSE_BUTTON_LEFT, GLFW_RELEASE, 0);
             frames(custom, 1);
-            custom.domain.execute(() -> require(clicks[0].get() == 1, "ready前定位的无MOVE首击未命中业务按钮: 装配时native="
-                    + nativePosition[0] + "," + nativePosition[1] + " 点击前native=" + clickX[0] + "," + clickY[0]
-                    + " clicks=" + clicks[0].get()));
-            pass("same-process reopen + public business ScenePage + first mouse DOWN/UP without MOVE -> native cursor="
-                    + nativePosition[0] + "," + nativePosition[1] + ", business signal=1");
+            custom.domain.execute(() -> require(clicks[0].get() == 1,
+                    "无 MOVE 首击应由就绪时的原生光标快照命中按钮，实际次数=" + clicks[0].get()));
+            pass("重新开窗：无 MOVE 首击命中，原生采样=" + position[0] + "," + position[1]);
         }
     }
     private static PaintPlan titlePlan(DesktopWindow w, String title) {
@@ -337,14 +407,16 @@ public final class DesktopVerification {
         for (PaintCommand command : w.lastPlan.commands()) {
             if (command.kind == PaintCommand.Kind.TEXT && title.equals(command.text.originalText)) {
                 require(command.text.lines().stream().flatMap(l -> l.glyphs().stream()).anyMatch(g -> g.glyphId != 0), "标题没有正式非空字形");
-                builder.add(command); count++;
+                builder.add(command);
+                count++;
             }
         }
         require(count > 0, "PaintPlan没有标题文字");
         return builder.build();
     }
     private static BufferedImage capture(DesktopWindow w, PaintPlan plan) {
-        glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT);
         w.fonts.beginPresentation(1000000);
         try (FramebufferSceneRenderer renderer = new FramebufferSceneRenderer(w.fonts)) {
             renderer.replay(plan, w.width(), w.height());

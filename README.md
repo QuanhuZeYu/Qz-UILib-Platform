@@ -25,7 +25,9 @@ node tools/uilib-baseline.mjs --repository build/ci/baseline
 ./gradlew build -PuilibRepository=<URI>
 ```
 
-`versionInfo` 显示本仓 Git 版本与实际 Core 依赖。`publishWorkspace` 写入本地 Maven 目录，`desktopDist` 生成桌面分发包。 正式发布前用 `verifyReleaseVersion` 核对工作区和精确的数字 annotated 标签。
+`versionInfo` 显示本仓 Git 版本与实际 Core 依赖。`publishWorkspace` 写入本地 Maven 目录，`desktopDist` 生成桌面分发包。正式发布前用 `verifyReleaseVersion` 核对工作区和精确的数字 annotated 标签。
+
+桌面验收需要可见窗口：`./gradlew desktopDeviceVerify -PdeviceCheck=host -PuilibRepository=<URI>`。它会打开并关闭测试窗口，检查真实字形像素、输入、配置重载和重新开窗后的首击；结果见 `build/reports/host-desktop/`。
 
 - [模块与 Java 目标](build.gradle) · [原生依赖](gradle/native-runtime.gradle) · [桌面装配](gradle/desktop.gradle)
 - [桌面规格](specs/host/2026-10-11-uilib-desktop-spec.md) · [验证场景](gradle/verification.gradle) · [Maven 与发布资产](gradle/publishing.gradle)

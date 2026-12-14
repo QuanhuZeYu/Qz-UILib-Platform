@@ -1,13 +1,27 @@
 package club.heiqi.uilib.host.desktop;
 
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+
 /** 通过正式帧驱动等待字形连续稳定，等待上限由本验收辅助类管理。 */
 final class DesktopTestFrames {
     private DesktopTestFrames() {}
     static void ready(DesktopWindow window) {
-        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
-        while (!window.ready().isDone() && System.nanoTime() < deadline) window.frame();
-        if (!window.ready().isDone() || window.ready().isCompletedExceptionally())
-            throw new AssertionError("资源尚未完成owner发布");
+        driveUntil(window, () -> window.ready().isDone(), "桌面资源尚未发布");
+        window.ready().join();
+    }
+
+    static void driveUntil(DesktopWindow window, BooleanSupplier condition, String reason) {
+        long start = System.nanoTime();
+        long timeout = TimeUnit.SECONDS.toNanos(10);
+        int rendered = 0;
+        while (!condition.getAsBoolean()) {
+            if (window.shouldClose() || System.nanoTime() - start >= timeout) {
+                throw new AssertionError(reason + "，已驱动帧数=" + rendered + "，窗口关闭=" + window.shouldClose());
+            }
+            window.frame();
+            rendered++;
+        }
     }
     static void frames(DesktopWindow window, int count) {
         ready(window);
