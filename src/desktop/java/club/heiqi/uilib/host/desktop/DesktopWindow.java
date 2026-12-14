@@ -88,6 +88,7 @@ public final class DesktopWindow implements SceneHost, AutoCloseable {
     private final Deque<AutoCloseable> resources = new ArrayDeque<>();
     private long window, revision, resourceRevision = 1;
     private int framebufferWidth, framebufferHeight, windowWidth, windowHeight;
+    private boolean iconified;
     private double cursorX, cursorY;
     private volatile boolean closed;
     private boolean closing;
@@ -375,6 +376,8 @@ public final class DesktopWindow implements SceneHost, AutoCloseable {
         glfwSetCharCallback(window, (w, codepoint) -> character(codepoint));
         glfwSetKeyCallback(window, (w, key, scan, action, mods) -> key(key, action, mods));
         glfwSetWindowFocusCallback(window, (w, focused) -> focus(focused));
+        glfwSetWindowIconifyCallback(window, (w, minimized) -> iconified = minimized);
+        iconified = glfwGetWindowAttrib(window, GLFW_ICONIFIED) == GLFW_TRUE;
         glfwSetFramebufferSizeCallback(window, (w, width, height) -> { resizeCallbacks++; updateDimensions(); });
         glfwSetWindowSizeCallback(window, (w, width, height) -> updateDimensions());
         glfwSetWindowContentScaleCallback(window, (w, x, y) -> { revision++; updateDimensions(); });
@@ -567,18 +570,39 @@ public final class DesktopWindow implements SceneHost, AutoCloseable {
         try {
             // 原域资源发布和原生输入也可能使现有scene立即回放，必须同属真实呈现范围。
             if (frameFonts != null) { frameFonts.beginPresentation(++presentation); presenting = true; }
-            pumpOwner(); glfwPollEvents();
+            pumpOwner();
+            // 无交换限速时等待原生事件；owner 队列不唤醒 GLFW，定时返回继续接收异步结果。
+            if (iconified || width() <= 0 || height() <= 0) {
+                glfwWaitEventsTimeout(0.05);
+            } else {
+                glfwPollEvents();
+            }
             keyHistoryDrained();
-            if (shouldClose() || page == null || width() <= 0 || height() <= 0) return;
-            if (!presenting) { frameFonts = fonts; frameFonts.beginPresentation(++presentation); presenting = true; }
-            glViewport(0, 0, width(), height());
-            glDisable(GL_DEPTH_TEST); glDisable(GL_SCISSOR_TEST);
-            glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+            if (shouldClose() || page == null) return;
+            // 从任务栏请求关闭也要先结算本批输入，并让页面有机会显示离开确认。
+            if (iconified && pendingClose) glfwRestoreWindow(window);
+            // 恢复可能异步完成。零尺寸下只为关闭结算页面，renderer 会跳过回放。
+            boolean drawable = width() > 0 && height() > 0;
+            if (!drawable && !pendingClose) return;
+            if (!presenting) {
+                frameFonts = fonts;
+                frameFonts.beginPresentation(++presentation);
+                presenting = true;
+            }
+            if (drawable) {
+                glViewport(0, 0, width(), height());
+                glDisable(GL_DEPTH_TEST);
+                glDisable(GL_SCISSOR_TEST);
+                glClearColor(0, 0, 0, 1);
+                glClear(GL_COLOR_BUFFER_BIT);
+            }
             mediaPresentations = Collections.emptyList();
             page.frame();
             if (closed || window == 0) return;
             dispatchPageRequests();
-            presenting = false; frameFonts.endPresentation();
+            if (!drawable) return;
+            presenting = false;
+            frameFonts.endPresentation();
             glfwSwapBuffers(window);
             mediaPresentations = renderer.completePresentation(System.nanoTime());
         } catch (RuntimeException | Error failure) {
