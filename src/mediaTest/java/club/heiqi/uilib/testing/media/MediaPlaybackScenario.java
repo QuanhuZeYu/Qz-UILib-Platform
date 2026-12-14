@@ -112,8 +112,12 @@ public final class MediaPlaybackScenario extends TestApplication {
     private void missing() throws Exception {
         MediaService service=own(service()); MediaSession session=service.open(source("/missing.m3u8"),false);
         MediaSnapshot failed=await(session,s->s.state==MediaState.FAILED,5000);
-        require(failed.failure!=null && (failed.failure.cause.getMessage().contains("avformat_open_input")
-                ||failed.failure.cause.getMessage().contains("HLS manifest HTTP 404")&&failed.failure.cause.getCause()!=null),"404原因未保留");
+        require(failed.failure != null && failed.failure.source.uri.equals(source("/missing.m3u8").uri),
+                "404 未定位到请求来源");
+        // HTTP 打开可在清单识别前失败；核对真实状态和阶段，不依赖哪一个 FFmpeg 入口先返回。
+        require("open".equals(failed.failure.stage) && failed.failure.cause != null
+                        && String.valueOf(failed.failure.cause.getMessage()).contains("404"),
+                "404 原因未保留：" + failed.failure.stage + " / " + failed.failure.cause);
         Throwable original=failed.failure.cause; session.play(); Thread.sleep(100);
         require(session.snapshot().failure.cause==original && session.snapshot().generation==failed.generation,"失败后自动重试");
         System.out.println("EXPECTED_FAILURE source="+failed.failure.source+" stage="+failed.failure.stage+" cause="+original);

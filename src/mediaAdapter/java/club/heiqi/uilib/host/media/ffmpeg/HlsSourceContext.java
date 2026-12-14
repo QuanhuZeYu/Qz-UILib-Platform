@@ -13,12 +13,10 @@ import io.lindstrom.m3u8.model.MediaPlaylist;
 import io.lindstrom.m3u8.parser.MasterPlaylistParser;
 import io.lindstrom.m3u8.model.MediaSegment;
 import io.lindstrom.m3u8.parser.MediaPlaylistParser;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
@@ -161,24 +159,12 @@ final class HlsSourceContext implements MediaDecoderSource {
     private Snapshot load(MediaCancellation cancellation) throws Exception {
         check(cancellation);
         if(window.uri.toString().length()>MAX_URL)throw new IOException("媒体URL超过预算");
-        HttpURLConnection connection=(HttpURLConnection)window.uri.toURL().openConnection();
-        connection.setConnectTimeout(5000);connection.setReadTimeout(5000);connection.setRequestProperty("Cache-Control","no-cache");
-        source.headers.forEach(connection::setRequestProperty);
-        byte[] bytes;
-        try {
-            int status=connection.getResponseCode();
-            if(status<200||status>=300) {
-                IOException cause;
-                try(InputStream rejected=connection.getInputStream()){cause=new IOException(connection.getResponseMessage());}
-                catch(IOException original){cause=original;}
-                throw new IOException("HLS manifest HTTP "+status+" source="+window.uri,cause);
-            }
-            try(InputStream input=connection.getInputStream();ByteArrayOutputStream output=new ByteArrayOutputStream()) {
-                byte[] buffer=new byte[4096];int count;
-                while((count=input.read(buffer))>=0){check(cancellation);if(output.size()+count>MAX_BYTES)throw new IOException("HLS列表字节超过预算");output.write(buffer,0,count);}
-                bytes=output.toByteArray();
-            }
-        }finally{connection.disconnect();}
+        LinkedHashMap<String, String> headers = new LinkedHashMap<>(source.headers);
+        if (headers.keySet().stream().noneMatch("Cache-Control"::equalsIgnoreCase)) {
+            headers.put("Cache-Control", "no-cache");
+        }
+        MediaSource playlist = MediaSource.http(window.uri, headers);
+        byte[] bytes = FfmpegInput.refreshPlaylist(playlist, () -> lifetime.cancelled() || cancellation.cancelled());
         return parse(window.uri,bytes,cancellation);
     }
     private Snapshot parse(URI uri,byte[] bytes,MediaCancellation cancellation)throws Exception {
