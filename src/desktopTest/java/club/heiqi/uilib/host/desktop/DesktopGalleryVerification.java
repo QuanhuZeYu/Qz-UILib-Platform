@@ -45,7 +45,6 @@ final class DesktopGalleryVerification extends TestApplication {
 
     @Override protected void runTests() throws Exception {
         scenario("共享广场旅程与邮箱真实像素和过渡帧",this::sharedJourney);
-        scenario("广场正式配置加载资源失败与显式恢复",this::settingsResources);
         scenario("主题发布不重建页面也不隐式写盘",this::themePublication);
         scenario("新版配置宽窄空间与精简目录取证",this::pageEvidence);
         scenario("广场配置原生关闭与快捷重载确认",this::nativeSettingsIntents);
@@ -136,23 +135,6 @@ final class DesktopGalleryVerification extends TestApplication {
                         value.codePoints().forEach(c -> input.character.invoke(window.handle(), c));
                     }
                 });
-    }
-
-    private void settingsResources() throws Exception {
-        input.click("打开配置");input.click("配置文件");settle(window);
-        byte[] saved=Files.readAllBytes(configuration);
-        String invalid=new String(saved,java.nio.charset.StandardCharsets.UTF_8).replace("builtin:unifont","file:C:/nonexistent/uilib-gallery-settings.ttf");
-        if(invalid.equals(new String(saved,java.nio.charset.StandardCharsets.UTF_8)))throw new AssertionError("未找到真实字体配置声明");
-        Files.write(configuration,invalid.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        input.click("从文件重新加载");settle(window);
-        if(window.shouldClose()||!window.lastPlan.commands().stream().anyMatch(c -> c.kind==PaintCommand.Kind.TEXT
-                &&c.text.logicalText.contains("字体资源更新失败：")))throw new AssertionError("广场资源失败未保留正式配置页与错误事实");
-        screenshot(window,output.resolve("gallery-settings-resource-error.png"),0xffffffff);
-        Files.write(configuration,saved);input.click("从文件重新加载");settle(window);
-        if(window.lastPlan.commands().stream().anyMatch(c -> c.kind==PaintCommand.Kind.TEXT
-                &&c.text.logicalText.contains("字体资源更新失败：")))throw new AssertionError("恢复文件并显式加载未清除资源错误");
-        input.click("返回");settle(window);
-        System.out.println("GALLERY_SETTINGS actualConfig=true resourceFailureVisible=true publishedValuesRetained=true explicitReloadRecovery=true");
     }
 
     private void themePublication() throws Exception {

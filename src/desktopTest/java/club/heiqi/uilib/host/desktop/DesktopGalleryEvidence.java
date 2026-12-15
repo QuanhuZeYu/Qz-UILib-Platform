@@ -5,6 +5,7 @@ import static club.heiqi.uilib.host.desktop.DesktopTestFrames.settle;
 import static org.lwjgl.glfw.GLFW.*;
 import static org.lwjgl.opengl.GL11.*;
 
+import club.heiqi.uilib.ui.scene.layout.LayoutBox;
 import club.heiqi.uilib.ui.scene.layout.SceneGeometryView;
 import club.heiqi.uilib.ui.scene.paint.PaintCommand;
 
@@ -192,25 +193,25 @@ final class DesktopGalleryEvidence {
                             + " glError="
                             + error);
         }
-        PaintCommand title =
-                window.lastPlan.commands().stream()
-                        .filter(
-                                c ->
-                                        c.kind == PaintCommand.Kind.TEXT
-                                                && (c.text.logicalText.equals("QZ Mail")
-                                                        || c.text.logicalText.equals("QZ / 场景工作台")
-                                                        || c.text.logicalText.equals("设置")
-                                                        || c.text.logicalText.equals("浮动通知")))
-                        .findFirst()
-                        .orElseThrow(() -> new AssertionError("广场标题缺失"));
+        // 按当前画面中可见文字的字号选取取证区域，不依赖页面标题的具体文案。
+        LayoutBox viewport = new LayoutBox(0, 0, window.width(), window.height());
+        LayoutBox title = null;
+        float largest = -1;
+        for (PaintCommand command : window.lastPlan.commands()) {
+            if (command.kind != PaintCommand.Kind.TEXT || command.text.logicalText.isEmpty()
+                    || command.text.style.logicalEm <= largest) continue;
+            LayoutBox area = command.box.intersect(viewport);
+            if (command.clip != null) area = area.intersect(command.clip);
+            if (area.width == 0 || area.height == 0) continue;
+            title = area;
+            largest = command.text.style.logicalEm;
+        }
+        if (title == null) throw new AssertionError("广场缺少可见文字");
         int ink = 0;
-        for (int y = Math.max(0, title.box.y);
-                y < Math.min(window.height(), title.box.y + title.box.height);
-                y++)
-            for (int x = Math.max(0, title.box.x);
-                    x < Math.min(window.width(), title.box.x + title.box.width);
-                    x++) if (output.getRGB(x, y) != background) ink++;
-        if (ink == 0) throw new AssertionError("广场标题没有真实GL字形像素");
+        for (int y = title.y; y < title.y + title.height; y++)
+            for (int x = title.x; x < title.x + title.width; x++)
+                if (output.getRGB(x, y) != background) ink++;
+        if (ink == 0) throw new AssertionError("广场文字没有真实GL字形像素");
         ImageIO.write(output, "png", target.toFile());
     }
 }

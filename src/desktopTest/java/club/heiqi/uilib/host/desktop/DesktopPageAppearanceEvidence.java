@@ -29,6 +29,7 @@ final class DesktopPageAppearanceEvidence {
         System.out.println("PAGE_APPEARANCE screenshots="+evidence.size()+" allExistingPages=true sharedDeclarations=true lightDark=true wideNarrow=true readBuffer=GL_FRONT");
     }
     private static void capture(DesktopWindow window,String page,Path output,List<String> evidence)throws Exception{
+        DesktopTestFrames.ready(window);
         for(ThemeMode mode:ThemeMode.values()){
             window.domain.execute(()->window.configuration.set(ThemeConfiguration.KEY,mode));
             for(int width:new int[]{1400,640}){
