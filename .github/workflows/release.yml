@@ -22,12 +22,9 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       commit: ${{ steps.version.outputs.commit }}
+      tag_object: ${{ steps.version.outputs.tag_object }}
+      artifact: ${{ steps.version.outputs.artifact }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: refs/tags/${{ inputs.tag }}
-          fetch-depth: 0
-          persist-credentials: false
       - name: 校验发布确认
         shell: bash
         env:
@@ -35,11 +32,15 @@ jobs:
           INPUT_CONFIRM: ${{ inputs.confirm }}
         run: |
           set -euo pipefail
-          TAG="$INPUT_TAG"
-          if [[ "$INPUT_CONFIRM" != "PUBLISH $TAG" ]]; then
-            echo "确认短语不匹配：需要 PUBLISH $TAG" >&2
+          if [[ "$INPUT_CONFIRM" != "PUBLISH $INPUT_TAG" ]]; then
+            echo "确认短语不匹配：需要 PUBLISH <tag>" >&2
             exit 1
           fi
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -62,55 +63,66 @@ jobs:
           VERSION="$(printf '%s\n' "$VERSION_OUTPUT" | sed -n 's/^QZ_VERSION=//p' | tr -d '\r')"
           CORE_VERSION="$(printf '%s\n' "$VERSION_OUTPUT" | sed -n 's/^QZ_UILIB_CORE_VERSION=//p' | tr -d '\r')"
           CORE_TAG="$(printf '%s\n' "$VERSION_OUTPUT" | sed -n 's/^QZ_UILIB_CORE_TAG=//p' | tr -d '\r')"
-          test -n "$VERSION" && test -n "$CORE_VERSION" && test -n "$CORE_TAG"
+          test -n "$VERSION"
+          test -n "$CORE_VERSION"
+          test -n "$CORE_TAG"
           if [[ "${CORE_TAG#v}" != "$CORE_VERSION" ]]; then
             echo "Core tag $CORE_TAG 与 Core 依赖版本 $CORE_VERSION 不一致" >&2
             exit 1
           fi
+          COMMIT="$(git rev-parse --verify HEAD)"
+          TAG_OBJECT="$(git rev-parse --verify "refs/tags/$INPUT_TAG^{tag}")"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "tag_object=$TAG_OBJECT" >> "$GITHUB_OUTPUT"
+          echo "artifact=platform-release-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           echo "CORE_VERSION=$CORE_VERSION" >> "$GITHUB_ENV"
           echo "CORE_TAG=$CORE_TAG" >> "$GITHUB_ENV"
       - name: 下载声明的 Core Maven ZIP
         shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          rm -rf build/ci/core build/ci/maven
           mkdir -p build/ci/core build/ci/maven
-          if ! gh release download "$CORE_TAG" --repo QuanhuZeYu/Qz-UILib-Core \
-            --pattern "qz-uilib-core-$CORE_VERSION-maven.zip" --dir build/ci/core --clobber; then
-            echo "需要先发布 Core $CORE_TAG 的 $CORE_VERSION Maven ZIP（发布顺序 Core → Platform）" >&2
+          ZIP="qz-uilib-core-$CORE_VERSION-maven.zip"
+          URL="https://github.com/QuanhuZeYu/Qz-UILib-Core/releases/download/$CORE_TAG/$ZIP"
+          if ! STATUS="$(curl --fail --silent --show-error --location \
+            --retry 3 --connect-timeout 15 --max-time 180 \
+            --write-out "%{http_code}" --output "build/ci/core/$ZIP" "$URL")"; then
+            if [[ "$STATUS" == 404 ]]; then
+              echo "未找到 Core $CORE_TAG 的 $ZIP，请先发布 Core（Core → Platform）" >&2
+            else
+              echo "下载 $ZIP 失败（HTTP $STATUS），请查看 curl 错误" >&2
+            fi
             exit 1
           fi
-          python -m zipfile -e "build/ci/core/qz-uilib-core-$CORE_VERSION-maven.zip" build/ci/maven
+          sha256sum "build/ci/core/$ZIP"
+          python -m zipfile -e "build/ci/core/$ZIP" build/ci/maven
       - name: 从 tag 完整构建
         shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
           REPOSITORY="$(cygpath -w "$PWD/build/ci/maven")"
           ./gradlew build releaseAssets "-PuilibCoreVersion=$CORE_VERSION" "-PuilibRepository=$REPOSITORY" --no-daemon --console=plain
+          cd build/release
+          sha256sum "qz-uilib-platform-$VERSION-maven.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: platform-release
-          path: build/release/qz-uilib-platform-${{ steps.version.outputs.version }}-maven.zip
-          if-no-files-found: error
+          name: ${{ steps.version.outputs.artifact }}
           compression-level: 0
+          path: |
+            build/release/qz-uilib-platform-${{ steps.version.outputs.version }}-maven.zip
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: platform-release-results
+          name: platform-release-results-${{ github.run_attempt }}
           path: |
             build/reports
             build/test-results
           if-no-files-found: ignore
           retention-days: 7
-      - name: 记录构建失败
-        if: failure()
-        shell: bash
-        run: |
-          echo "Platform Release 构建失败：查看失败步骤日志与可用的 platform-release-results 报告。Core ZIP 缺失时先发布声明的 Core 依赖（Core → Platform）。" >> "$GITHUB_STEP_SUMMARY"
   publish:
     needs: build
     runs-on: ubuntu-latest
@@ -118,43 +130,35 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.build.outputs.commit }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: platform-release
-          path: release-assets
-      - name: 检出本次工作流的发布工具与静态文案
+      - name: 检出工作流提交的发布工具与静态文案
         uses: actions/checkout@v4
         with:
           ref: ${{ github.workflow_sha }}
-          path: .release-tools
           sparse-checkout: |
-            tools/release.mjs
-            .changelogs
+            /tools/release.mjs
+            /.changelogs/
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      # 发布正文使用静态 changelog，按条目记录更新与升级说明；构建证据留在 Actions。
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: release-assets
       - name: 创建或更新同一 Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
           VERSION: ${{ needs.build.outputs.version }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+          TAG_OBJECT: ${{ needs.build.outputs.tag_object }}
         run: |
           set -euo pipefail
-          node .release-tools/tools/release.mjs \
+          node tools/release.mjs \
             --repo "$GITHUB_REPOSITORY" \
             --tag "$TAG" \
             --version "$VERSION" \
             --title "Qz-UILib Platform $VERSION" \
             --asset "release-assets/qz-uilib-platform-$VERSION-maven.zip" \
-            --changelog ".release-tools/.changelogs/$TAG.md"
-      - name: 记录发布失败
-        if: failure()
-        shell: bash
-        run: |
-          echo "Platform GitHub Release 失败：查看本 job 的失败步骤日志，确认发布状态后再决定是否重跑。" >> "$GITHUB_STEP_SUMMARY"
+            --changelog ".changelogs/$TAG.md" \
+            --commit "$COMMIT" \
+            --tag-object "$TAG_OBJECT"

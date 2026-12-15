@@ -23,7 +23,7 @@ node tools/uilib-baseline.mjs --repository build/ci/baseline
 | 在已有宿主中绘制文字与界面 | `font-adapter`、`gl-renderer`，按宿主选择 `lwjgl2-adapter` 或 `lwjgl3-adapter` |
 | 音视频播放 | `media-adapter` |
 
-以已发布的桌面宿主为例：
+从 Maven Central 使用桌面宿主时，请选 `5.0.0-beta5`。`5.0.0-beta6` 使用下面的 GitHub Maven ZIP。
 
 ```kotlin
 repositories {
@@ -35,7 +35,7 @@ dependencies {
 }
 ```
 
-Java 8 项目使用适配器的 `java8` 分类制品，关闭传递依赖，并显式引入匹配的 `core:java8`。离线使用 `5.0.0-beta5` 时需同时解压 [Core Maven ZIP](https://github.com/QuanhuZeYu/Qz-UILib-Core/releases/download/5.0.0-beta5/qz-uilib-core-5.0.0-beta5-maven.zip) 和 [Platform Maven ZIP](https://github.com/QuanhuZeYu/Qz-UILib-Platform/releases/download/5.0.0-beta5/qz-uilib-platform-5.0.0-beta5-maven.zip)。
+Java 8 项目使用适配器的 `java8` 分类制品，关闭传递依赖，并显式引入匹配的 `core:java8`。使用 `5.0.0-beta6` 时请将以下两个 ZIP 解压到同一个本地 Maven 仓库，再将示例中的 `mavenCentral()` 改为 `maven { url = uri("本地仓库目录") }`，依赖版本改为 `5.0.0-beta6`： [Core Maven ZIP](https://github.com/QuanhuZeYu/Qz-UILib-Core/releases/download/5.0.0-beta6/qz-uilib-core-5.0.0-beta6-maven.zip) 和 [Platform Maven ZIP](https://github.com/QuanhuZeYu/Qz-UILib-Platform/releases/download/5.0.0-beta6/qz-uilib-platform-5.0.0-beta6-maven.zip)。
 
 ## 构建与验证
 

@@ -1,236 +1,61 @@
-name: Platform Central publish
+name: Maven Central
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '已存在的 Platform annotated 发布 tag，例如 5.0.0-beta5'
+        description: 已公开 GitHub Release 的附注标签
         required: true
         type: string
       confirm:
-        description: '发布确认短语：PUBLISH <tag>'
+        description: PUBLISH <tag> 确认操作，STATUS <tag> 仅查指定部署
         required: true
         type: string
       deploymentId:
-        description: '仅公开已 VALIDATED 的本版部署时填写 ID；留空仍只构建并上传'
+        description: '留空只上传验证；填写 ID 才可公开或查状态'
         required: false
         default: ''
         type: string
 permissions:
   contents: read
 concurrency:
-  group: central-${{ inputs.tag }}
+  group: release-${{ inputs.tag }}
   cancel-in-progress: false
 jobs:
-  build:
-    if: inputs.deploymentId == ''
-    runs-on: windows-latest
-    timeout-minutes: 60
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-      commit: ${{ steps.version.outputs.commit }}
-      core_version: ${{ steps.version.outputs.core_version }}
-      core_tag: ${{ steps.version.outputs.core_tag }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: refs/tags/${{ inputs.tag }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: 校验发布确认
-        shell: bash
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-          INPUT_CONFIRM: ${{ inputs.confirm }}
-        run: |
-          set -euo pipefail
-          TAG="$INPUT_TAG"
-          if [[ "$INPUT_CONFIRM" != "PUBLISH $TAG" ]]; then
-            echo "确认短语不匹配：需要 PUBLISH $TAG" >&2
-            exit 1
-          fi
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: |
-            8
-            21
-            25
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-read-only: true
-      - name: 校验 Git 发布版本与 Core 来源
-        id: version
-        shell: bash
-        env:
-          INPUT_TAG: ${{ inputs.tag }}
-        run: |
-          set -euo pipefail
-          VERSION_OUTPUT="$(./gradlew verifyReleaseVersion versionInfo "-PreleaseTag=$INPUT_TAG" --no-daemon --console=plain -q)"
-          printf '%s\n' "$VERSION_OUTPUT"
-          VERSION="$(printf '%s\n' "$VERSION_OUTPUT" | sed -n 's/^QZ_VERSION=//p' | tr -d '\r')"
-          CORE_VERSION="$(printf '%s\n' "$VERSION_OUTPUT" | sed -n 's/^QZ_UILIB_CORE_VERSION=//p' | tr -d '\r')"
-          CORE_TAG="$(printf '%s\n' "$VERSION_OUTPUT" | sed -n 's/^QZ_UILIB_CORE_TAG=//p' | tr -d '\r')"
-          test -n "$VERSION" && test -n "$CORE_VERSION" && test -n "$CORE_TAG"
-          if [[ "${CORE_TAG#v}" != "$CORE_VERSION" ]]; then
-            echo "Core tag $CORE_TAG 与 Core 依赖版本 $CORE_VERSION 不一致" >&2
-            exit 1
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "core_version=$CORE_VERSION" >> "$GITHUB_OUTPUT"
-          echo "core_tag=$CORE_TAG" >> "$GITHUB_OUTPUT"
-          echo "CORE_VERSION=$CORE_VERSION" >> "$GITHUB_ENV"
-          echo "CORE_TAG=$CORE_TAG" >> "$GITHUB_ENV"
-      - name: 下载声明的 Core Maven ZIP
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          rm -rf build/ci/core build/ci/maven
-          mkdir -p build/ci/core build/ci/maven
-          if ! gh release download "$CORE_TAG" --repo QuanhuZeYu/Qz-UILib-Core \
-            --pattern "qz-uilib-core-$CORE_VERSION-maven.zip" --dir build/ci/core --clobber; then
-            echo "需要先发布 Core $CORE_TAG 的 $CORE_VERSION Maven ZIP（发布顺序 Core → Platform）" >&2
-            exit 1
-          fi
-          python -m zipfile -e "build/ci/core/qz-uilib-core-$CORE_VERSION-maven.zip" build/ci/maven
-      - name: 无凭据完整构建
-        shell: bash
-        run: |
-          set -euo pipefail
-          REPOSITORY="$(cygpath -w "$PWD/build/ci/maven")"
-          ./gradlew build "-PuilibCoreVersion=$CORE_VERSION" "-PuilibRepository=$REPOSITORY" --no-daemon --console=plain
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: platform-central-build-results
-          path: |
-            build/reports
-            build/test-results
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: 记录构建失败
-        if: failure()
-        shell: bash
-        run: |
-          echo "Platform Central 无凭据构建失败：查看失败步骤日志与可用的 platform-central-build-results 报告。Core ZIP 缺失时先发布声明的 Core 依赖（Core → Platform）。" >> "$GITHUB_STEP_SUMMARY"
-  publish:
-    needs: build
-    runs-on: windows-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.build.outputs.commit }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: 下载声明的 Core Maven ZIP
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CORE_TAG: ${{ needs.build.outputs.core_tag }}
-          CORE_VERSION: ${{ needs.build.outputs.core_version }}
-        run: |
-          set -euo pipefail
-          rm -rf build/ci/core build/ci/maven
-          mkdir -p build/ci/core build/ci/maven
-          if ! gh release download "$CORE_TAG" --repo QuanhuZeYu/Qz-UILib-Core \
-            --pattern "qz-uilib-core-$CORE_VERSION-maven.zip" --dir build/ci/core --clobber; then
-            echo "需要先发布 Core $CORE_TAG 的 $CORE_VERSION Maven ZIP（发布顺序 Core → Platform）" >&2
-            exit 1
-          fi
-          python -m zipfile -e "build/ci/core/qz-uilib-core-$CORE_VERSION-maven.zip" build/ci/maven
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: |
-            8
-            21
-            25
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-read-only: true
-      - name: 签名并上传 Central Portal
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
-          CORE_VERSION: ${{ needs.build.outputs.core_version }}
-          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
-          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
-          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_IN_MEMORY_KEY }}
-          ORG_GRADLE_PROJECT_signingInMemoryKeyId: ${{ secrets.SIGNING_IN_MEMORY_KEY_ID }}
-          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_IN_MEMORY_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          REPOSITORY="$(cygpath -w "$PWD/build/ci/maven")"
-          ./gradlew verifyReleaseVersion build "-PreleaseTag=$RELEASE_TAG" "-PuilibCoreVersion=$CORE_VERSION" "-PuilibRepository=$REPOSITORY" --no-daemon --console=plain
-          ./gradlew publishToMavenCentral "-PreleaseTag=$RELEASE_TAG" "-PuilibCoreVersion=$CORE_VERSION" "-PuilibRepository=$REPOSITORY" --no-daemon --console=plain
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: platform-central-publish-results
-          path: |
-            build/reports
-            build/test-results
-          if-no-files-found: ignore
-          retention-days: 7
-      - name: 记录构建失败
-        if: failure()
-        shell: bash
-        run: |
-          echo "Platform Central 签名上传失败：查看失败步骤日志与可用的 platform-central-publish-results 报告。Core ZIP 缺失时先发布声明的 Core 依赖（Core → Platform）。" >> "$GITHUB_STEP_SUMMARY"
-  release:
-    if: inputs.deploymentId != ''
+  central:
+    if: github.ref == 'refs/heads/main' && (github.repository == 'QuanhuZeYu/Qz-UILib-Core' || github.repository == 'QuanhuZeYu/Qz-UILib-Platform')
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
+    env:
+      INPUT_TAG: ${{ inputs.tag }}
+      INPUT_CONFIRM: ${{ inputs.confirm }}
+      DEPLOYMENT_ID: ${{ inputs.deploymentId }}
     steps:
-      - name: 公开已验证的指定部署
-        shell: bash
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/central.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 核验附注标签、Release 和生产附件
+        id: verify
         env:
-          INPUT_TAG: ${{ inputs.tag }}
-          INPUT_CONFIRM: ${{ inputs.confirm }}
-          DEPLOYMENT_ID: ${{ inputs.deploymentId }}
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/central.mjs verify
+      - name: 签名并单次上传待验证部署
+        if: inputs.deploymentId == ''
+        env:
+          VERIFIED_SHA256: ${{ steps.verify.outputs.sha256 }}
+          SIGNING_IN_MEMORY_KEY: ${{ secrets.SIGNING_IN_MEMORY_KEY }}
+          SIGNING_IN_MEMORY_KEY_ID: ${{ secrets.SIGNING_IN_MEMORY_KEY_ID }}
+          SIGNING_IN_MEMORY_KEY_PASSWORD: ${{ secrets.SIGNING_IN_MEMORY_KEY_PASSWORD }}
           CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
           CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
-        run: |
-          node --input-type=module <<'JS'
-          const { INPUT_TAG: tag, INPUT_CONFIRM: confirm, DEPLOYMENT_ID: id, CENTRAL_USERNAME: username, CENTRAL_PASSWORD: password } = process.env;
-          if (!/^v?5\.\d+\.\d+(?:[.-](?:alpha|beta|rc)[.-]?\d+)?$/.test(tag) || confirm !== 'PUBLISH ' + tag) throw new Error('tag 或发布确认不匹配');
-          if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) throw new Error('deploymentId 格式无效');
-          if (!username || !password) throw new Error('Central 发布凭据未配置');
-          const version = tag.replace(/^v/, '');
-          const expected = ["font-adapter","gl-renderer","lwjgl2-adapter","lwjgl3-adapter","media-adapter","desktop"].map(name => 'pkg:maven/asia.quanhuzeyu.uilib/' + name + '@' + version);
-          const headers = { Authorization: 'Bearer ' + Buffer.from(username + ':' + password).toString('base64') };
-          const api = 'https://central.sonatype.com/api/v1/publisher/';
-          async function status() {
-            const response = await fetch(api + 'status?id=' + encodeURIComponent(id), { method: 'POST', headers, signal: AbortSignal.timeout(30000) });
-            if (!response.ok) throw new Error('读取部署状态失败 HTTP ' + response.status);
-            return await response.json();
-          }
-          const deployment = await status();
-          const purls = [...new Set(deployment.purls ?? [])];
-          if (deployment.deploymentId !== id) throw new Error('响应中的部署 ID 不匹配');
-          // 在VALIDATED写入边界核对purls坐标；Central受理公开后按同一ID查询状态。
-          if (deployment.deploymentState === 'VALIDATED') {
-            if (purls.length !== expected.length || expected.some(purl => !purls.includes(purl))) throw new Error('部署内容与本仓本版 Maven 坐标不匹配：' + JSON.stringify({ deploymentId: id, state: deployment.deploymentState, purls }));
-            const response = await fetch(api + 'deployment/' + encodeURIComponent(id), { method: 'POST', headers, signal: AbortSignal.timeout(30000) });
-            if (!response.ok) throw new Error('公开部署失败 HTTP ' + response.status);
-          } else if (!['PUBLISHING', 'PUBLISHED'].includes(deployment.deploymentState)) {
-            throw new Error('部署尚未处于 VALIDATED：' + deployment.deploymentState);
-          }
-          // 重试已受理的部署只读取状态；成功必须对应最终 PUBLISHED。
-          const deadline = Date.now() + 30 * 60 * 1000;
-          let result = await status();
-          while (result.deploymentState === 'PUBLISHING' && Date.now() < deadline) {
-            await new Promise(resolve => setTimeout(resolve, 30000));
-            result = await status();
-          }
-          console.log(JSON.stringify({ deploymentId: id, version, state: result.deploymentState, purls }));
-          if (result.deploymentState !== 'PUBLISHED') throw new Error('部署未完成公开：' + result.deploymentState);
-          JS
-      - name: 记录发布失败
-        if: failure()
-        shell: bash
-        run: |
-          echo "Platform Central 指定部署公开失败：查看本 job 的失败步骤日志，确认发布状态后再决定是否重跑。" >> "$GITHUB_STEP_SUMMARY"
+        run: node tools/central.mjs upload
+      - name: 查询或公开指定部署
+        if: inputs.deploymentId != ''
+        env:
+          CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+        run: node tools/central.mjs deployment
