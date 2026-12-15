@@ -32,7 +32,7 @@ final class SplitMediaDecoder implements MediaDecoder {
             long start=Math.max(v.seekable.startNanos,a.seekable.startNanos),end=Math.min(v.seekable.endNanos,a.seekable.endNanos);
             if(start<=end)range=new MediaRange(start,end);
         }
-        return new MediaInfo(v.ready&&a.ready,true,true,duration,range,null,v.width,v.height);
+        return new MediaInfo(v.ready && a.ready, true, true, duration, range, null, v.width, v.height, a.audioInfo);
     }
     @Override public MediaDecoded read()throws Exception{
         MediaBudget b=MediaBudget.DEFAULT;return read(new MediaDecodeRequest(true,true,b.deferredBytes,b.deferredPackets,b.deferredNanos));

@@ -3,6 +3,7 @@ package club.heiqi.uilib.host.media.ffmpeg;
 import club.heiqi.uilib.ui.media.MediaSource;
 import club.heiqi.uilib.ui.media.MediaRange;
 import club.heiqi.uilib.ui.media.MediaInfo;
+import club.heiqi.uilib.ui.media.MediaAudioInfo;
 import club.heiqi.uilib.ui.media.MediaBudget;
 import club.heiqi.uilib.ui.media.spi.MediaCancellation;
 import club.heiqi.uilib.ui.media.spi.MediaDecodeRequest;
@@ -10,11 +11,13 @@ import club.heiqi.uilib.ui.media.spi.MediaDecoderBuffering;
 import club.heiqi.uilib.ui.media.spi.MediaDecoded;
 import club.heiqi.uilib.ui.media.spi.MediaInputState;
 import club.heiqi.uilib.ui.media.spi.MediaDecoder;
+import club.heiqi.uilib.ui.media.spi.MediaPcm;
 
 
 import static club.heiqi.uilib.host.media.NativeMediaResourceTracker.*;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import org.bytedeco.javacpp.BytePointer;
 import org.bytedeco.javacpp.DoublePointer;
 import org.bytedeco.javacpp.IntPointer;
@@ -22,6 +25,7 @@ import org.bytedeco.javacpp.Pointer;
 import org.bytedeco.javacpp.PointerPointer;
 import org.bytedeco.ffmpeg.avcodec.AVCodec;
 import org.bytedeco.ffmpeg.avcodec.AVCodecContext;
+import org.bytedeco.ffmpeg.avcodec.AVCodecDescriptor;
 import org.bytedeco.ffmpeg.avcodec.AVCodecParameters;
 import org.bytedeco.ffmpeg.avcodec.AVPacket;
 import org.bytedeco.ffmpeg.avformat.AVFormatContext;
@@ -40,6 +44,7 @@ import static org.bytedeco.ffmpeg.global.swresample.*;
 
 /** 在创建线程读取、解码和归一化native媒体并释放所属资源；会话负责调度、代际与设备。 */
 final class FfmpegDecoder implements MediaDecoder {
+    private static final MediaPcm.Format PCM_FORMAT = MediaPcm.Format.FLOAT32;
     private final Thread owner=Thread.currentThread();
     private final MediaCancellation cancellation;
     private AVFormatContext input;
@@ -56,9 +61,9 @@ final class FfmpegDecoder implements MediaDecoder {
     private BytePointer rgba,pcm;
     private PointerPointer<Pointer> rgbaPlanes,pcmPlanes;
     private IntPointer rgbaStride;
-    private AVChannelLayout outputLayout;
+    private AVChannelLayout inputLayout, outputLayout;
     private int videoStream=-1,audioStream=-1,rgbaSize,pcmSize;
-    private int inputRate,inputFormat=-1,inputChannels,outputChannels;
+    private int inputRate, inputFormat = -1, outputChannels;
     private long originNanos,seekOriginNanos;
     private boolean hlsSeekClock,seekClockUnavailable;
     private long seekWindowStart;
@@ -217,10 +222,33 @@ final class FfmpegDecoder implements MediaDecoder {
         rgbaPlanes=buffer(new PointerPointer<Pointer>(4));pcmPlanes=buffer(new PointerPointer<Pointer>(1));rgbaStride=buffer(new IntPointer(4));
     }
 
-    private void publishInfo(){
-        long duration=input.duration()==AV_NOPTS_VALUE||input.duration()<0?-1:Math.multiplyExact(input.duration(),1000L);
-        info=new MediaInfo(true,video!=null,audio!=null,duration,duration<0?null:new MediaRange(0,duration),null,
-                video==null?0:video.width(),video==null?0:video.height());
+    private void publishInfo() {
+        long duration = input.duration() == AV_NOPTS_VALUE || input.duration() < 0
+                ? -1 : Math.multiplyExact(input.duration(), 1000L);
+        MediaAudioInfo track = audio == null ? MediaAudioInfo.UNKNOWN
+                : audioInfo(audio.sample_rate(), audio.ch_layout().nb_channels());
+        info = new MediaInfo(true, video != null, audio != null, duration,
+                duration < 0 ? null : new MediaRange(0, duration), null,
+                video == null ? 0 : video.width(), video == null ? 0 : video.height(), track);
+    }
+
+    private MediaAudioInfo audioInfo(int rate, int channels) {
+        AVCodecParameters parameters = input.streams(audioStream).codecpar();
+        int id = parameters.codec_id();
+        AVCodecDescriptor descriptor = avcodec_descriptor_get(id);
+        int properties = descriptor == null || descriptor.isNull() ? 0 : descriptor.props();
+        // 同时支持有损和无损的编码不能仅凭编码名认定本轨无损。
+        boolean lossless = (properties & AV_CODEC_PROP_LOSSLESS) != 0
+                && (properties & AV_CODEC_PROP_LOSSY) == 0;
+        // 源有效位深优先；有损流的编码字长和解码后的浮点宽度都不是源位深。
+        int bits = audio.bits_per_raw_sample();
+        if (bits <= 0) bits = parameters.bits_per_raw_sample();
+        if (bits <= 0 && lossless) bits = parameters.bits_per_coded_sample();
+        long bitRate = parameters.bit_rate();
+        // 单音轨容器可用解封装器的平均码率估算，混合流不能把总码率当音轨码率。
+        if (bitRate <= 0 && input.nb_streams() == 1) bitRate = input.bit_rate();
+        return new MediaAudioInfo(avcodec_get_name(id).getString(), Math.max(0, rate), Math.max(0, channels),
+                Math.max(0, bits), Math.max(0, bitRate), lossless);
     }
 
     private AVCodecContext openCodec(int stream) {
@@ -381,8 +409,10 @@ final class FfmpegDecoder implements MediaDecoder {
         int rows = sws_scale(scale, frame.data(), frame.linesize(), 0, frame.height(), rgbaPlanes, rgbaStride);
         if (rows != height) throw new IllegalStateException("sws_scale rows=" + rows + " height=" + height);
         long duration = videoDuration();
-        if (info.width != width || info.height != height) info = new MediaInfo(true, true, info.hasAudio,
-                info.durationNanos, info.seekable, info.buffered, width, height);
+        if (info.width != width || info.height != height) {
+            info = new MediaInfo(true, true, info.hasAudio, info.durationNanos, info.seekable, info.buffered,
+                    width, height, info.audioInfo);
+        }
         return MediaDecoded.video(pts, duration, width, height, rgba.position(0).limit(bytes).asByteBuffer());
     }
 
@@ -419,13 +449,14 @@ final class FfmpegDecoder implements MediaDecoder {
         int rate = frame.sample_rate(), channels = frame.ch_layout().nb_channels();
         if (rate < 1 || channels < 1) throw new IllegalStateException("音频帧缺少采样格式");
         configureResample(rate, channels);
-        int frames = Math.toIntExact(frame.nb_samples() + swr_get_delay(resample, rate) + 32);
-        int bytes = Math.multiplyExact(Math.multiplyExact(frames, outputChannels), 2);
-        ensurePcm(bytes);
+        int frames = swr_get_out_samples(resample, frame.nb_samples());
+        check(frames, "swr_get_out_samples");
+        int frameBytes = outputChannels * PCM_FORMAT.bytes;
+        ensurePcm(Math.multiplyExact(frames, frameBytes));
         int produced = swr_convert(resample, pcmPlanes, frames, frame.extended_data(), frame.nb_samples());
         check(produced, "swr_convert");
-        MediaDecoded decoded = MediaDecoded.audio(pts, rate, outputChannels,
-                pcm.position(0).limit(produced * outputChannels * 2).asByteBuffer());
+        ByteBuffer samples = pcm.position(0).limit((long) produced * frameBytes).asByteBuffer().order(ByteOrder.nativeOrder());
+        MediaDecoded decoded = MediaDecoded.audio(pts, rate, outputChannels, PCM_FORMAT, samples);
         if (produced > 0) {
             decodedAudioEnd = Math.max(decodedAudioEnd, decoded.presentationNanos + decoded.durationNanos);
         }
@@ -433,15 +464,29 @@ final class FfmpegDecoder implements MediaDecoder {
     }
 
     private void configureResample(int rate, int channels) {
-        if (resample != null && inputRate == rate && inputFormat == frame.format() && inputChannels == channels) return;
-        if (resample != null) { swr_free(resample); released(CONVERSION); resample = null; }
-        if (outputLayout != null) { av_channel_layout_uninit(outputLayout); closeBuffer(outputLayout); outputLayout = null; }
-        inputRate = rate; inputFormat = frame.format(); inputChannels = channels; outputChannels = Math.min(2, channels);
-        outputLayout = buffer(new AVChannelLayout()); av_channel_layout_default(outputLayout, outputChannels);
+        // 声道数不变时布局仍可能改变，保留独立副本，避免借用上一帧的布局。
+        if (resample != null && inputRate == rate && inputFormat == frame.format()
+                && av_channel_layout_compare(inputLayout, frame.ch_layout()) == 0) return;
+        releaseResample();
+        inputRate = rate;
+        inputFormat = frame.format();
+        outputChannels = Math.min(2, channels);
+        inputLayout = buffer(new AVChannelLayout());
+        check(av_channel_layout_copy(inputLayout, frame.ch_layout()), "av_channel_layout_copy");
+        outputLayout = buffer(new AVChannelLayout());
+        av_channel_layout_default(outputLayout, outputChannels);
         resample = new SwrContext(null);
-        int allocated = swr_alloc_set_opts2(resample, outputLayout, AV_SAMPLE_FMT_S16, rate, frame.ch_layout(), frame.format(), rate, 0, null);
-        if (!resample.isNull()) acquired(CONVERSION); else resample = null;
-        check(allocated, "swr_alloc_set_opts2"); check(swr_init(resample), "swr_init");
+        int allocated = swr_alloc_set_opts2(resample, outputLayout, AV_SAMPLE_FMT_FLT, rate,
+                inputLayout, inputFormat, rate, 0, null);
+        if (resample.isNull()) {
+            resample = null;
+        } else {
+            acquired(CONVERSION);
+        }
+        check(allocated, "swr_alloc_set_opts2");
+        check(swr_init(resample), "swr_init");
+        info = new MediaInfo(info.ready, info.hasVideo, true, info.durationNanos, info.seekable, info.buffered,
+                info.width, info.height, audioInfo(rate, channels));
     }
 
     private void ensurePcm(int bytes) {
@@ -456,7 +501,7 @@ final class FfmpegDecoder implements MediaDecoder {
         check(avformat_seek_file(input,-1,Long.MIN_VALUE,timestamp,timestamp,AVSEEK_FLAG_BACKWARD),"avformat_seek_file");
         if (video!=null) avcodec_flush_buffers(video);
         if (audio!=null) avcodec_flush_buffers(audio);
-        if (resample!=null) { swr_free(resample); released(CONVERSION); resample=null; }
+        releaseResample();
         clearObserved();clearDeferred(); demuxEof=videoFlushed=audioFlushed=videoDone=audioDone=false;
         decodedAudioEnd = lastAudioPacketEnd = lastVideoPacketEnd = -1;
         terminal = MediaInputState.UNKNOWN;
@@ -515,7 +560,10 @@ final class FfmpegDecoder implements MediaDecoder {
             this::clearObserved,this::clearDeferred,this::releaseFrame,this::releasePacket,
             ()->releaseCodec(video),()->releaseCodec(audio),this::releaseScale,this::releaseResample,
             ()->releaseBuffer(rgba),()->releaseBuffer(pcm),()->releaseBuffer(rgbaPlanes),()->releaseBuffer(pcmPlanes),
-            ()->releaseBuffer(rgbaStride),this::releaseOutputLayout,this::releaseInput,this::releaseInitialIo,()->{if(openedInput!=null)openedInput.close();},this::releaseCallback
+            () -> releaseBuffer(rgbaStride), this::releaseInput, this::releaseInitialIo,
+            () -> {
+                if (openedInput != null) openedInput.close();
+            }, this::releaseCallback
         };
         for(AutoCloseable release:releases)try{release.close();}catch(Throwable next){
             if(failure==null)failure=next;else if(failure!=next)failure.addSuppressed(next);
@@ -534,13 +582,24 @@ final class FfmpegDecoder implements MediaDecoder {
     private void releaseScale(){
         if(scale!=null&&!scale.isNull()){sws_freeContext(scale);released(CONVERSION);}
     }
-    private void releaseResample(){
-        if(resample!=null){swr_free(resample);released(CONVERSION);}
+    private void releaseResample() {
+        if (resample != null) {
+            swr_free(resample);
+            released(CONVERSION);
+            resample = null;
+        }
+        if (inputLayout != null) {
+            av_channel_layout_uninit(inputLayout);
+            closeBuffer(inputLayout);
+            inputLayout = null;
+        }
+        if (outputLayout != null) {
+            av_channel_layout_uninit(outputLayout);
+            closeBuffer(outputLayout);
+            outputLayout = null;
+        }
     }
     private static void releaseBuffer(Pointer buffer){if(buffer!=null)closeBuffer(buffer);}
-    private void releaseOutputLayout(){
-        if(outputLayout!=null){av_channel_layout_uninit(outputLayout);closeBuffer(outputLayout);}
-    }
     private void releaseInput(){
         if(ownsFormat&&input!=null&&!input.isNull()){avformat_close_input(input);released(FORMAT);ownsFormat=false;}
     }

@@ -126,7 +126,8 @@ final class HlsSourceContext implements MediaDecoderSource {
         if(!liveTimeline||origin==Long.MIN_VALUE)return decoded;
         MediaRange range=range();
         long duration=window.live?-1:Math.addExact(range.endNanos,1);
-        return new MediaInfo(decoded.ready,decoded.hasVideo,decoded.hasAudio,duration,range,decoded.buffered,decoded.width,decoded.height);
+        return new MediaInfo(decoded.ready, decoded.hasVideo, decoded.hasAudio, duration, range, decoded.buffered,
+                decoded.width, decoded.height, decoded.audioInfo);
     }
     private MediaRange range() {
         if(window==null)return null;

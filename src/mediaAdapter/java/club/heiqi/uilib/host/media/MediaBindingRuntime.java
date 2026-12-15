@@ -97,9 +97,32 @@ final class MediaBindingRuntime {
         for(Path path:paths)try{Files.deleteIfExists(path);}catch(Throwable next){if(next!=failure)failure.addSuppressed(next);}
     }
     MediaDecoderFactory decoderFactory(){return decoders;}
-    MediaAudioSinkFactory audioFactory(String deviceName) throws Exception {
-        try { return (MediaAudioSinkFactory)Class.forName("club.heiqi.uilib.host.media.openal.OpenAlAudioSinkFactory",true,bindings).getConstructor(String.class).newInstance(deviceName); }
-        catch(InvocationTargetException error){throwCause(error);throw new AssertionError();}
+    private Class<?> audioBackend() throws ClassNotFoundException {
+        return Class.forName("club.heiqi.uilib.host.media.openal.OpenAlAudioSinkFactory", true, bindings);
+    }
+
+    String[] audioDevices() throws Exception {
+        try {
+            return (String[]) audioBackend().getMethod("devices").invoke(null);
+        } catch (InvocationTargetException error) {
+            throwCause(error);
+            throw new AssertionError();
+        }
+    }
+
+    MediaAudioSinkFactory audioFactory(String deviceName, double tempo) throws Exception {
+        try {
+            MediaAudioSinkFactory output = (MediaAudioSinkFactory) audioBackend()
+                    .getConstructor(String.class).newInstance(deviceName);
+            if (tempo == 1.0) {
+                return output;
+            }
+            return (MediaAudioSinkFactory) Class.forName("club.heiqi.uilib.host.media.ffmpeg.TempoAudioSink$Factory", true, bindings)
+                    .getConstructor(MediaAudioSinkFactory.class, double.class).newInstance(output, tempo);
+        } catch (InvocationTargetException error) {
+            throwCause(error);
+            throw new AssertionError();
+        }
     }
     long[] snapshot() {
         try{return ((long[])snapshot.invoke(null)).clone();}

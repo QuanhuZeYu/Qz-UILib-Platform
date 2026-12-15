@@ -2,12 +2,10 @@ package club.heiqi.uilib.host.media;
 
 import club.heiqi.uilib.ui.media.spi.MediaCancellation;
 import club.heiqi.uilib.ui.media.spi.MediaAudioSinkFactory;
-import club.heiqi.uilib.ui.media.spi.MediaAudioSink;
 import club.heiqi.uilib.ui.media.spi.MediaDecoder;
 import club.heiqi.uilib.ui.media.spi.MediaDecoderFactory;
 import club.heiqi.uilib.ui.media.spi.MediaDecoderSource;
 
-import club.heiqi.uilib.ui.media.MediaBudget;
 import club.heiqi.uilib.ui.media.MediaSource;
 
 
@@ -32,9 +30,20 @@ public final class IsolatedMediaAdapters {
     }
     public static MediaAudioSinkFactory audioSinkFactory() { return audioSinkFactory(null); }
     public static MediaAudioSinkFactory audioSinkFactory(final String deviceName) {
-        return new MediaAudioSinkFactory() {
-            @Override public MediaAudioSink open(MediaBudget budget) throws Exception { return runtime().audioFactory(deviceName).open(budget); }
-        };
+        return audioSinkFactory(deviceName, 1.0);
+    }
+
+    /** 每个输出代际固定设备和倍率。原速不创建滤镜，也不改变样本。 */
+    public static MediaAudioSinkFactory audioSinkFactory(String deviceName, double tempo) {
+        if (!Double.isFinite(tempo) || tempo < 0.5 || tempo > 2.0) {
+            throw new IllegalArgumentException("保调倍率应在 0.5 到 2 之间");
+        }
+        return budget -> runtime().audioFactory(deviceName, tempo).open(budget);
+    }
+
+    /** 枚举可能首次加载原生库，调用方在后台按需刷新。 */
+    public static String[] audioDevices() throws Exception {
+        return runtime().audioDevices();
     }
     /** 从已有运行域读取资源快照，支持关闭会话后核对所属句柄。 */
     public static synchronized MediaNativeResources resources() {
