@@ -1,35 +1,46 @@
 # Qz-UILib Platform
 
-为 [Core](https://github.com/QuanhuZeYu/Qz-UILib-Core) 提供字体、GL、LWJGL、媒体与独立桌面宿主。游戏用户请下载 [Minecraft 完整安装包](https://github.com/QuanhuZeYu/Qz-UILib#安装)。
+把 [Core](https://github.com/QuanhuZeYu/Qz-UILib-Core) 声明的页面画到窗口里。这里提供独立桌面宿主，以及字体、OpenGL、LWJGL 和媒体适配器。**游戏玩家直接下载 [Minecraft 完整包](https://github.com/QuanhuZeYu/Qz-UILib#安装)**，不必逐个安装这些模块。
 
-## 开发接入
+## 运行桌面示例
 
-```kotlin
-repositories { mavenCentral() }
-dependencies {
-    implementation("asia.quanhuzeyu.uilib:font-adapter:5.0.0-beta5")
-    implementation("asia.quanhuzeyu.uilib:gl-renderer:5.0.0-beta5")
-}
-```
-
-按宿主选用 `lwjgl2-adapter` 或 `lwjgl3-adapter`，媒体功能使用 `media-adapter`，桌面宿主使用 `desktop`；均使用同一 group 与版本。
-
-默认产物需要 Java 21。Java 8 接入须选用 `java8` classifier、关闭其传递依赖，并显式添加该 Platform 版本声明的 `core:java8`；`desktop` 仅支持 Java 21。
-
-## 从源码构建
-
-开发分支锁定的上游版本见 [gradle.properties](gradle.properties)。已有对应 Maven 目录时直接传 `-PuilibRepository=<URI>`；独立检出时按锁定提交准备依赖，再将下方 `<URI>` 换成输出的 `QZ_BASELINE_REPOSITORY`：
+使用 Java 21 和支持 OpenGL 的桌面环境。在仓库根目录准备 [Core 依赖](gradle.properties) 后，运行 `desktopGallery` 打开组件广场。已有上游 Maven 仓库可跳过第一条命令；否则用第一条命令输出的 `QZ_BASELINE_REPOSITORY` 替换 `<URI>`。
 
 ```text
 node tools/uilib-baseline.mjs --repository build/ci/baseline
-./gradlew build -PuilibRepository=<URI>
+./gradlew desktopGallery -PuilibRepository=<URI>
 ```
 
-`versionInfo` 显示本仓 Git 版本与实际 Core 依赖。`publishWorkspace` 写入本地 Maven 目录，`desktopDist` 生成桌面分发包。正式发布前用 `verifyReleaseVersion` 核对工作区和精确的数字 annotated 标签。
+- 只看设置页：将任务名换成 `runDesktopSettings`。
+- 打包独立应用：运行 `desktopDist`，解压 `build/distributions/` 下的 ZIP，用 `bin/qz-desktop.bat` 或 `bin/qz-desktop.sh` 启动。默认打开设置页。
+- 接入自己的页面：参考 [DesktopApplication](src/desktop/java/club/heiqi/uilib/host/desktop/DesktopApplication.java) 的窗口循环，用 [DesktopWindow](src/desktop/java/club/heiqi/uilib/host/desktop/DesktopWindow.java) 的 `open(Path, ScenePage)` 传入页面。
 
-桌面验收需要可见窗口：`./gradlew desktopDeviceVerify -PdeviceCheck=host -PuilibRepository=<URI>`。它会打开并关闭测试窗口，检查真实字形像素、输入、配置重载和重新开窗后的首击；结果见 `build/reports/host-desktop/`。
+## 选择依赖
 
-- [模块与 Java 目标](build.gradle) · [原生依赖](gradle/native-runtime.gradle) · [桌面装配](gradle/desktop.gradle)
-- [桌面规格](specs/host/2026-10-11-uilib-desktop-spec.md) · [验证场景](gradle/verification.gradle) · [Maven 与发布资产](gradle/publishing.gradle)
+| 需求 | 模块 |
+| --- | --- |
+| 独立 Java 21 窗口 | `desktop` |
+| 在已有宿主中绘制文字与界面 | `font-adapter`、`gl-renderer`，按宿主选择 `lwjgl2-adapter` 或 `lwjgl3-adapter` |
+| 音视频播放 | `media-adapter` |
+
+以已发布的桌面宿主为例：
+
+```kotlin
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    implementation("asia.quanhuzeyu.uilib:desktop:5.0.0-beta5")
+}
+```
+
+Java 8 项目使用适配器的 `java8` 分类制品，关闭传递依赖，并显式引入匹配的 `core:java8`。离线使用 `5.0.0-beta5` 时需同时解压 [Core Maven ZIP](https://github.com/QuanhuZeYu/Qz-UILib-Core/releases/download/5.0.0-beta5/qz-uilib-core-5.0.0-beta5-maven.zip) 和 [Platform Maven ZIP](https://github.com/QuanhuZeYu/Qz-UILib-Platform/releases/download/5.0.0-beta5/qz-uilib-platform-5.0.0-beta5-maven.zip)。
+
+## 构建与验证
+
+沿用上面的 `-PuilibRepository=<URI>`。`build` 完成构建，`desktopDeviceVerify -PdeviceCheck=host` 在真实窗口中检查字形、输入和配置重载。`publishWorkspace` 将本仓制品写入指定的本地 Maven 仓库。
+
+[5.0.0-beta6 更新说明](.changelogs/5.0.0-beta6.md) · [桌面规格](specs/host/2026-10-11-uilib-desktop-spec.md) · [桌面任务](gradle/desktop.gradle) · [原生依赖](gradle/native-runtime.gradle) · [构建](build.gradle)
 
 [发行记录](https://github.com/QuanhuZeYu/Qz-UILib-Platform/releases) · [MIT](LICENSE) · [第三方许可](THIRD-PARTY-NOTICES.md)
