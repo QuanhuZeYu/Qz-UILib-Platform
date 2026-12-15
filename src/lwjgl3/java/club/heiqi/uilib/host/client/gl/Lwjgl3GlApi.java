@@ -3,7 +3,7 @@ package club.heiqi.uilib.host.client.gl;
 import java.nio.ByteBuffer;
 
 /** LWJGL3 宿主 binding；具体加载器的逐类转换标记由消费方装配。 */
-public final class Lwjgl3GlApi implements GlApi {
+public final class Lwjgl3GlApi implements SceneMultisampling.Driver {
     // 矩阵上传使用共同的direct-buffer签名。Angelica2.2.10把glUniformMatrix4fv映射到
     // GLSM.glUniformMatrix4，但只提供FloatBuffer重载，float[]重载会在实机链接失败。
     private final java.nio.FloatBuffer matrix =
@@ -127,6 +127,24 @@ public final class Lwjgl3GlApi implements GlApi {
 
     public void glRenderbufferStorage(int target, int format, int width, int height) {
         org.lwjgl.opengl.GL30C.glRenderbufferStorage(target, format, width, height);
+    }
+
+    @Override
+    public void allocateSamples(int samples, int width, int height) {
+        org.lwjgl.opengl.GL30C.glRenderbufferStorageMultisample(
+                GlTokens.GL_RENDERBUFFER, samples, GlTokens.GL_RGBA8, width, height);
+    }
+
+    @Override
+    public void copyColor(int width, int height) {
+        org.lwjgl.opengl.GL30C.glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+                org.lwjgl.opengl.GL11.GL_COLOR_BUFFER_BIT, org.lwjgl.opengl.GL11.GL_NEAREST);
+    }
+
+    @Override
+    public int attachmentParameter(int attachment, int parameter) {
+        return org.lwjgl.opengl.GL30C.glGetFramebufferAttachmentParameteri(
+                GlTokens.GL_DRAW_FRAMEBUFFER, attachment, parameter);
     }
 
     public void glBindSampler(int a, int b) {

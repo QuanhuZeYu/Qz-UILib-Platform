@@ -33,6 +33,7 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
     private final AsyncGlyphRasterizer cpu;
     private final GlGlyphAtlas atlas;
     private final GlQuadRenderer quads;
+    private final SceneMultisampling samples;
     private final int capacity, maxDemand;
     private final GlImageResources images;
     private final GlApi gl;
@@ -86,6 +87,7 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
         this.images = images;
         this.videos = videos;
         this.gl = Objects.requireNonNull(gl, "gl");
+        samples = new SceneMultisampling(gl);
         hostSurfaces = new GlHostSurfaces(gl, images);
         this.programs = Objects.requireNonNull(programs, "programs");
         if (maxDemand < 1) throw new IllegalArgumentException("无效需求预算");
@@ -360,6 +362,7 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
         final java.util.Map<PaintCommand, CommandFacts> facts;
         final SceneClipRegion viewportClip;
         boolean needsSolid;
+        boolean needsCoverage;
 
         Preparation(PaintPlan plan, LayoutBox viewport, FontRenderContext context) {
             if (closed) throw new IllegalStateException("renderer已关闭");
@@ -376,6 +379,11 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
             }
             facts = new java.util.IdentityHashMap<>(commands.size());
             for (PaintCommand command : commands) {
+                if (!needsCoverage && (command.kind == PaintCommand.Kind.PATH || command.kind == PaintCommand.Kind.LINE
+                        || (!command.shapeClip.unbounded() && !command.shapeClip.rectangular())
+                        || !command.transform.identity())) {
+                    needsCoverage = true;
+                }
                 if (command.kind == PaintCommand.Kind.RECT || command.kind == PaintCommand.Kind.LINE
                         || command.kind == PaintCommand.Kind.PATH || command.kind == PaintCommand.Kind.IMAGE) needsSolid = true;
                 if (command.text != null) for (TextLayout.Line line : command.text.lines())
@@ -627,6 +635,15 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
         }
 
         public void render(float[] mvp, int framebufferHeight, boolean depthEnabled) {
+            check();
+            if (preparation.needsCoverage && !depthEnabled && preparation.context == null) {
+                samples.render(framebufferHeight, () -> drawPlan(mvp, framebufferHeight, false));
+            } else {
+                drawPlan(mvp, framebufferHeight, depthEnabled);
+            }
+        }
+
+        private void drawPlan(float[] mvp, int framebufferHeight, boolean depthEnabled) {
             try (Replay replay = begin(mvp, framebufferHeight, depthEnabled)) {
                 for (PaintCommand command : plan.commands()) replay.draw(command);
             }
@@ -1123,6 +1140,12 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
         Throwable failure = null;
         try { hostSurfaces.close(); }
             catch (Throwable next) { failure = next; }
+        try {
+            samples.close();
+        } catch (Throwable next) {
+            if (failure == null) failure = next;
+            else if (next != failure) failure.addSuppressed(next);
+        }
         AutoCloseable subscription = fontInvalidation;
         fontInvalidation = null;
         try { if (subscription != null) subscription.close(); }

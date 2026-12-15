@@ -3,7 +3,7 @@ package club.heiqi.uilib.host.client.gl;
 import java.nio.ByteBuffer;
 
 /** LWJGL2宿主binding，查询scratch符合2.9的至少16元素检查。 */
-public final class Lwjgl2GlApi implements GlApi {
+public final class Lwjgl2GlApi implements SceneMultisampling.Driver {
     private final ByteBuffer bytes =
             ByteBuffer.allocateDirect(16).order(java.nio.ByteOrder.nativeOrder());
     private final java.nio.FloatBuffer floats =
@@ -107,6 +107,24 @@ public final class Lwjgl2GlApi implements GlApi {
 
     public void glRenderbufferStorage(int target, int format, int width, int height) {
         org.lwjgl.opengl.GL30.glRenderbufferStorage(target, format, width, height);
+    }
+
+    @Override
+    public void allocateSamples(int samples, int width, int height) {
+        org.lwjgl.opengl.GL30.glRenderbufferStorageMultisample(
+                GlTokens.GL_RENDERBUFFER, samples, GlTokens.GL_RGBA8, width, height);
+    }
+
+    @Override
+    public void copyColor(int width, int height) {
+        org.lwjgl.opengl.GL30.glBlitFramebuffer(0, 0, width, height, 0, 0, width, height,
+                org.lwjgl.opengl.GL11.GL_COLOR_BUFFER_BIT, org.lwjgl.opengl.GL11.GL_NEAREST);
+    }
+
+    @Override
+    public int attachmentParameter(int attachment, int parameter) {
+        return org.lwjgl.opengl.GL30.glGetFramebufferAttachmentParameteri(
+                GlTokens.GL_DRAW_FRAMEBUFFER, attachment, parameter);
     }
 
     public void glBindSampler(int a, int b) {
