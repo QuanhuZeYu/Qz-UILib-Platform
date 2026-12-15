@@ -31,6 +31,18 @@ function check(ok, message) {
     if (!ok) throw new Error(message);
 }
 
+function safeMessage(message) {
+    if (!offline) {
+        const credentials = `${env.CENTRAL_USERNAME}:${env.CENTRAL_PASSWORD}`;
+        const sensitive = [Buffer.from(credentials).toString('base64'), env.CENTRAL_USERNAME, env.CENTRAL_PASSWORD,
+            env.GH_TOKEN, env.SIGNING_IN_MEMORY_KEY, env.SIGNING_IN_MEMORY_KEY_PASSWORD, env.SIGNING_IN_MEMORY_KEY_ID];
+        for (const value of sensitive.filter(Boolean)) {
+            message = message.replaceAll(value, '***');
+        }
+    }
+    return message.replace(/[\r\n]+/g, ' ').slice(0, 4000);
+}
+
 function note(line) {
     console.log(line);
     if (!offline && env.GITHUB_STEP_SUMMARY) {
@@ -231,6 +243,12 @@ async function monitor(deploymentId, publish) {
         const purls = [...new Set(result.purls ?? [])];
         if (state !== previous) note(`状态 ${state}：${purls.join(', ')}`);
         previous = state;
+        // 查询完成和部署成功是独立结果。发布操作遇到失败状态仍须中止。
+        if (statusOnly && state === 'FAILED') {
+            note('部署失败，原因见下方。此次仅查询状态。');
+            note(safeMessage(JSON.stringify(result.errors ?? result)));
+            return;
+        }
         check(state !== 'FAILED', `Central 验证或公开失败：${JSON.stringify(result.errors ?? result)}`);
         // Portal 在公开后可省略坐标。只有 VALIDATED 且精确匹配才允许写入。
         if (state === 'VALIDATED' || (purls.length && ['PUBLISHING', 'PUBLISHED'].includes(state))) {
@@ -308,15 +326,6 @@ async function main() {
 try {
     await main();
 } catch (error) {
-    let message = error.message;
-    if (!offline) {
-        const credentials = `${env.CENTRAL_USERNAME}:${env.CENTRAL_PASSWORD}`;
-        const sensitive = [Buffer.from(credentials).toString('base64'), env.CENTRAL_USERNAME, env.CENTRAL_PASSWORD,
-            env.GH_TOKEN, env.SIGNING_IN_MEMORY_KEY, env.SIGNING_IN_MEMORY_KEY_PASSWORD, env.SIGNING_IN_MEMORY_KEY_ID];
-        for (const value of sensitive.filter(Boolean)) {
-            message = message.replaceAll(value, '***');
-        }
-    }
-    note('失败：' + message.replace(/[\r\n]+/g, ' ').slice(0, 4000));
+    note('失败：' + safeMessage(error.message));
     process.exitCode = 1;
 }
