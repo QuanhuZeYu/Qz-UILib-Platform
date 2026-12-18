@@ -3,7 +3,7 @@ package club.heiqi.uilib.host.client.gl;
 import java.nio.ByteBuffer;
 
 /** LWJGL3 宿主 binding；具体加载器的逐类转换标记由消费方装配。 */
-public final class Lwjgl3GlApi implements SceneMultisampling.Driver {
+public final class Lwjgl3GlApi implements SceneMultisampling.Driver, GlImageResources.MipmapDriver {
     // 矩阵上传使用共同的direct-buffer签名。Angelica2.2.10把glUniformMatrix4fv映射到
     // GLSM.glUniformMatrix4，但只提供FloatBuffer重载，float[]重载会在实机链接失败。
     private final java.nio.FloatBuffer matrix =
@@ -345,6 +345,11 @@ public final class Lwjgl3GlApi implements SceneMultisampling.Driver {
 
     public void glStencilOpSeparate(int a, int b, int c, int d) {
         org.lwjgl.opengl.GL20C.glStencilOpSeparate(a, b, c, d);
+    }
+
+    @Override
+    public void generateMipmaps(int target) {
+        org.lwjgl.opengl.GL30C.glGenerateMipmap(target);
     }
 
     public void glTexImage2D(int a, int b, int c, int d, int e, int f, int g, int h, ByteBuffer i) {

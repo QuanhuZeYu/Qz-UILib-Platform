@@ -3,7 +3,7 @@ package club.heiqi.uilib.host.client.gl;
 import java.nio.ByteBuffer;
 
 /** LWJGL2宿主binding，查询scratch符合2.9的至少16元素检查。 */
-public final class Lwjgl2GlApi implements SceneMultisampling.Driver {
+public final class Lwjgl2GlApi implements SceneMultisampling.Driver, GlImageResources.MipmapDriver {
     private final ByteBuffer bytes =
             ByteBuffer.allocateDirect(16).order(java.nio.ByteOrder.nativeOrder());
     private final java.nio.FloatBuffer floats =
@@ -342,6 +342,11 @@ public final class Lwjgl2GlApi implements SceneMultisampling.Driver {
 
     public void glStencilOpSeparate(int a, int b, int c, int d) {
         org.lwjgl.opengl.GL20.glStencilOpSeparate(a, b, c, d);
+    }
+
+    @Override
+    public void generateMipmaps(int target) {
+        org.lwjgl.opengl.GL30.glGenerateMipmap(target);
     }
 
     public void glTexImage2D(int a, int b, int c, int d, int e, int f, int g, int h, ByteBuffer i) {

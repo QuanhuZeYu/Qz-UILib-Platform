@@ -8,8 +8,11 @@ import java.util.LinkedHashMap;
 import java.util.HashMap;
 import java.util.Set;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Iterator;
+import club.heiqi.uilib.ui.scene.geometry.SceneTransform;
 import club.heiqi.uilib.ui.scene.image.ImageContent;
+import club.heiqi.uilib.ui.scene.image.ImagePlacement;
 import club.heiqi.uilib.ui.scene.paint.PaintCommand;
 import club.heiqi.uilib.ui.scene.paint.PaintPlan;
 
@@ -17,6 +20,12 @@ import club.heiqi.uilib.ui.scene.paint.PaintPlan;
  * negative resource空间独立于glyph atlas；每份内容使用唯一identity，reload后的新图使用新身份。
  */
 public final class GlImageResources implements GlQuadRenderer.ResourceProvider, AutoCloseable {
+    /** 可选绑定能力。已有第三方 GlApi 沿用基础层的双线性过滤。 */
+    interface MipmapDriver extends GlApi {
+        void generateMipmaps(int target);
+    }
+
+    private static final int GL_LINEAR_MIPMAP_LINEAR = 0x2703;
     private final Thread thread = Thread.currentThread();
     private final GlApi gl;
     private final int maxTextures;
@@ -121,10 +130,23 @@ public final class GlImageResources implements GlQuadRenderer.ResourceProvider, 
     private static final class Resident {
         final ImageContent content;
         final int texture;
+        long mipmapBytes;
 
         Resident(ImageContent content, int texture) {
             this.content = content;
             this.texture = texture;
+        }
+
+        long extraBytes() {
+            long total = 0;
+            int width = content.width;
+            int height = content.height;
+            while (width > 1 || height > 1) {
+                width = Math.max(1, width / 2);
+                height = Math.max(1, height / 2);
+                total += 4L * width * height;
+            }
+            return total;
         }
     }
 
@@ -173,15 +195,21 @@ public final class GlImageResources implements GlQuadRenderer.ResourceProvider, 
         Frame frame = new Frame();
         active = frame;
         Set<Long> seen = new HashSet<>();
+        Set<Long> reduced = new LinkedHashSet<>();
         try {
             UploadBudget budget = new UploadBudget();
             // 按PaintPlan发布的主命令、成功覆盖层、备用层顺序准备资源。
             for (java.util.List<PaintCommand> layer : plan.resourceLayers()) {
-                LinkedHashMap<Long, ImageContent> demand = collectLayerDemand(layer, seen);
+                LinkedHashMap<Long, ImageContent> demand = collectLayerDemand(layer, seen, reduced);
                 // 必须先固定本层全部resident，新图才可淘汰未使用的缓存。
                 pinResidents(demand.values(), frame);
                 for (ImageContent content : demand.values())
                     if (!frame.residents.containsKey(content.identity)) admit(content, frame, budget);
+            }
+            // 优先满足各层原图。只有首次缩小且缓存留有余量时才生成预乘后的缩略层。
+            for (Long identity : reduced) {
+                Resident resident = frame.residents.get(identity);
+                if (resident != null && resident.mipmapBytes == 0) enableMipmaps(resident, frame);
             }
             return frame;
         } catch (RuntimeException | Error failure) {
@@ -191,12 +219,43 @@ public final class GlImageResources implements GlQuadRenderer.ResourceProvider, 
     }
 
     private LinkedHashMap<Long, ImageContent> collectLayerDemand(
-            java.util.List<PaintCommand> layer, Set<Long> seen) {
+            java.util.List<PaintCommand> layer, Set<Long> seen, Set<Long> reduced) {
         LinkedHashMap<Long, ImageContent> demand = new LinkedHashMap<>();
-        for (PaintCommand command : layer)
-            if (command.kind == PaintCommand.Kind.IMAGE && seen.add(command.image.content.identity))
-                demand.put(command.image.content.identity, command.image.content);
+        for (PaintCommand command : layer) {
+            if (command.kind != PaintCommand.Kind.IMAGE) continue;
+            ImageContent content = command.image.content;
+            if (seen.add(content.identity)) demand.put(content.identity, content);
+            // 同一内容可同时出现在原图和缩略图中，缩小需求独立于本帧首次引用。
+            if (gl instanceof MipmapDriver && content.kind == ImageContent.Kind.PIXELS
+                    && isReduced(command.image, command.transform)) reduced.add(content.identity);
+        }
         return demand;
+    }
+
+    private static boolean isReduced(ImagePlacement image, SceneTransform transform) {
+        double width = image.width;
+        double height = image.height;
+        if (!transform.identity()) {
+            width *= Math.hypot(transform.a, transform.b);
+            height *= Math.hypot(transform.c, transform.d);
+        }
+        return width > 0 && height > 0 && width < image.content.width && height < image.content.height;
+    }
+
+    private void enableMipmaps(Resident resident, Frame frame) {
+        long extra = resident.extraBytes();
+        if (extra == 0 || extra > maxBytes - resident.content.bytes()) return;
+        // 连续旋转产生的新快照会填满缓存，允许回收已离开画面的旧纹理。
+        while (extra > maxBytes - bytes) {
+            if (!evictUnused(frame)) return;
+        }
+        try (GlCpuUploadScope ignored = new GlCpuUploadScope(gl, GL_TEXTURE_2D)) {
+            gl.glBindTexture(GL_TEXTURE_2D, resident.texture);
+            ((MipmapDriver) gl).generateMipmaps(GL_TEXTURE_2D);
+            gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            resident.mipmapBytes = extra;
+            bytes += extra;
+        }
     }
 
     private void pinResidents(Iterable<ImageContent> demand, Frame frame) {
@@ -250,9 +309,31 @@ public final class GlImageResources implements GlQuadRenderer.ResourceProvider, 
     }
 
     private boolean makeRoom(ImageContent content, Frame frame) {
-        while (cache.size() >= maxTextures || bytes + content.bytes() > maxBytes)
-            if (!evictUnused(frame)) return false;
+        while (cache.size() >= maxTextures || bytes + content.bytes() > maxBytes) {
+            if (evictUnused(frame)) continue;
+            if (cache.size() >= maxTextures || !releaseMipmaps(frame)) return false;
+        }
         return true;
+    }
+
+    /** 已固定的原图仍可放弃附加层，避免后来的原图一直等待。纹理和拾取坐标保持不变。 */
+    private boolean releaseMipmaps(Frame frame) {
+        for (Resident resident : frame.residents.values()) {
+            if (resident.mipmapBytes == 0 || bound(resident.texture)) continue;
+            try (GlCpuUploadScope ignored = new GlCpuUploadScope(gl, GL_TEXTURE_2D)) {
+                gl.glBindTexture(GL_TEXTURE_2D, resident.texture);
+                gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                int size = Math.max(resident.content.width, resident.content.height);
+                for (int level = 1; size > 1; level++) {
+                    gl.glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA8, 0, 0, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
+                    size /= 2;
+                }
+                bytes -= resident.mipmapBytes;
+                resident.mipmapBytes = 0;
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean evictUnused(Frame frame) {
@@ -261,7 +342,7 @@ public final class GlImageResources implements GlQuadRenderer.ResourceProvider, 
             Resident resident = it.next();
             if (!frame.residents.containsKey(resident.content.identity) && !bound(resident.texture)) {
                 gl.glDeleteTextures(resident.texture);
-                bytes -= resident.content.bytes();
+                bytes -= resident.content.bytes() + resident.mipmapBytes;
                 it.remove();
                 return true;
             }
