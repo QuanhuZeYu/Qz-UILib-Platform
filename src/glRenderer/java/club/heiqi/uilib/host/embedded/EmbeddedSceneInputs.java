@@ -63,6 +63,12 @@ public final class EmbeddedSceneInputs {
         return new SceneKeyEvent(key, control, shift, alt, extra, repeat, clipboard);
     }
     public void availability(boolean available) {
+        if (!available) {
+            control = false;
+            shift = false;
+            alt = false;
+            extra = false;
+        }
         if (active && !available) { page.focusLost(); pointerSuspended = true; pendingHigh = 0; }
         active = available;
         edits.availability(available); keys.availability(available); tab.availability(available); escape.availability(available);
@@ -86,7 +92,9 @@ public final class EmbeddedSceneInputs {
     }
     public void pointer(ScenePointerEvent event) {
         pendingHigh = 0;
-        if (active && !pointerSuspended || event.kind == ScenePointerEvent.Kind.UP) page.pointer(event);
+        if (active && !pointerSuspended || event.kind == ScenePointerEvent.Kind.UP) {
+            page.pointer(event.withModifiers(control, shift, alt, extra));
+        }
     }
     public void key(int physical, Key key, boolean down, boolean repeat, boolean control, boolean shift) {
         key(physical, key, down, repeat, control, shift, false, false);

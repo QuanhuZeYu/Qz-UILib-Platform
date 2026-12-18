@@ -371,7 +371,7 @@ public final class DesktopWindow implements SceneHost, AutoCloseable {
     }
     private void installCallbacks() {
         glfwSetCursorPosCallback(window, (w, x, y) -> cursor(x, y));
-        glfwSetMouseButtonCallback(window, (w, button, action, mods) -> mouse(button, action));
+        glfwSetMouseButtonCallback(window, (w, button, action, mods) -> mouse(button, action, mods));
         glfwSetScrollCallback(window, (w, x, y) -> scroll(y));
         glfwSetCharCallback(window, (w, codepoint) -> character(codepoint));
         glfwSetKeyCallback(window, (w, key, scan, action, mods) -> key(key, action, mods));
@@ -387,6 +387,7 @@ public final class DesktopWindow implements SceneHost, AutoCloseable {
             requestClose();
         });
         snapshotCursor();
+        pointerModifiers = modifiers();
     }
     private void snapshotCursor() {
         double[] x = new double[1], y = new double[1];
@@ -403,20 +404,49 @@ public final class DesktopWindow implements SceneHost, AutoCloseable {
     void cursor(double x, double y) {
         check(); cursorX = x; cursorY = y;
         if (page == null) return;
-        page.pointer(ScenePointerEvent.move(sceneX(), sceneY()));
+        pointer(ScenePointerEvent.move(sceneX(), sceneY()), pointerModifiers);
     }
     private int sceneX() { return windowWidth <= 0 ? 0 : (int)Math.floor(cursorX * framebufferWidth / windowWidth); }
     private int sceneY() { return windowHeight <= 0 ? 0 : (int)Math.floor(cursorY * framebufferHeight / windowHeight); }
+    // 移动与滚动没有独立修饰键，沿用同一事件队列里最近一次键盘或鼠标按键的快照。
+    private int pointerModifiers;
+
     void mouse(int button, int action) {
         check();
+        if (page != null) mouse(button, action, pointerModifiers);
+    }
+
+    private void mouse(int button, int action, int mods) {
+        check();
+        pointerModifiers = mods;
         if (page == null) return;
-        page.pointer(action == GLFW_PRESS ? ScenePointerEvent.down(button, sceneX(), sceneY())
-                : ScenePointerEvent.up(button, sceneX(), sceneY()));
+        pointer(action == GLFW_PRESS ? ScenePointerEvent.down(button, sceneX(), sceneY())
+                : ScenePointerEvent.up(button, sceneX(), sceneY()), mods);
+    }
+
+    private void pointer(ScenePointerEvent event, int mods) {
+        boolean control = (mods & GLFW_MOD_CONTROL) != 0;
+        boolean meta = (mods & GLFW_MOD_SUPER) != 0;
+        page.pointer(event.withModifiers(inputPolicy.primary(control, meta), (mods & GLFW_MOD_SHIFT) != 0,
+                (mods & GLFW_MOD_ALT) != 0, inputPolicy.extra(control, meta)));
+    }
+
+    private int modifiers() {
+        int mods = 0;
+        if (held(GLFW_KEY_LEFT_SHIFT, GLFW_KEY_RIGHT_SHIFT)) mods |= GLFW_MOD_SHIFT;
+        if (held(GLFW_KEY_LEFT_ALT, GLFW_KEY_RIGHT_ALT)) mods |= GLFW_MOD_ALT;
+        if (held(GLFW_KEY_LEFT_CONTROL, GLFW_KEY_RIGHT_CONTROL)) mods |= GLFW_MOD_CONTROL;
+        if (held(GLFW_KEY_LEFT_SUPER, GLFW_KEY_RIGHT_SUPER)) mods |= GLFW_MOD_SUPER;
+        return mods;
+    }
+
+    private boolean held(int left, int right) {
+        return glfwGetKey(window, left) == GLFW_PRESS || glfwGetKey(window, right) == GLFW_PRESS;
     }
     void scroll(double delta) {
         check(); if (page == null) return;
         int whole = scroll.add(delta);
-        if (whole != 0) page.pointer(ScenePointerEvent.scroll(sceneX(), sceneY(), whole));
+        if (whole != 0) pointer(ScenePointerEvent.scroll(sceneX(), sceneY(), whole), pointerModifiers);
     }
     void character(int codepoint) {
         check();
@@ -446,6 +476,7 @@ public final class DesktopWindow implements SceneHost, AutoCloseable {
     }
     void key(int key, int action, int mods) {
         check();
+        pointerModifiers = mods;
         if (page == null) return;
         SceneKey named = namedKey(key);
         if (named == null) return;
@@ -531,6 +562,7 @@ public final class DesktopWindow implements SceneHost, AutoCloseable {
     }
     void focus(boolean focused) {
         check();
+        pointerModifiers = focused ? modifiers() : 0;
         keyAvailability(focused && page != null);
         if (page == null) return;
         if (!focused) {
