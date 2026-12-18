@@ -11,6 +11,8 @@ final class SceneMultisampling implements AutoCloseable {
         int attachmentParameter(int attachment, int parameter);
     }
 
+    private static final int GL_ALWAYS = 0x0207;
+    private static final int GL_KEEP = 0x1E00;
     private static final int GL_MULTISAMPLE = 0x809D;
     private static final int GL_SAMPLE_BUFFERS = 0x80A8;
     private static final int GL_MAX_SAMPLES = 0x8D57;
@@ -23,6 +25,7 @@ final class SceneMultisampling implements AutoCloseable {
     private static final int GL_DRAW_BUFFER1 = 0x8826;
     private static final int GL_READ_BUFFER = 0x0C02;
     private static final int GL_FRAMEBUFFER_SRGB = 0x8DB9;
+    private static final int GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING = 0x8210;
     private static final int GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE = 0x8211;
     private static final int GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE = 0x8212;
     private static final int GL_FRAMEBUFFER_ATTACHMENT_GREEN_SIZE = 0x8213;
@@ -43,7 +46,8 @@ final class SceneMultisampling implements AutoCloseable {
     }
 
     void render(int framebufferHeight, Runnable draw) {
-        if (gl == null || gl.glIsEnabled(GL_STENCIL_TEST) || gl.glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE)
+        if (gl == null || !stencilAllowsSampling()
+                || gl.glIsEnabled(GL_SAMPLE_ALPHA_TO_COVERAGE)
                 || gl.glIsEnabled(GL_SAMPLE_ALPHA_TO_ONE) || gl.glIsEnabled(GL_SAMPLE_COVERAGE)
                 || gl.glIsEnabled(GL_SAMPLE_MASK)) {
             draw.run();
@@ -66,18 +70,34 @@ final class SceneMultisampling implements AutoCloseable {
     private boolean eligible(int framebufferHeight) {
         gl.glGetIntegerv(GL_VIEWPORT, viewport);
         if (viewport[0] != 0 || viewport[1] != 0 || viewport[2] <= 0 || viewport[3] != framebufferHeight
-                || framebufferHeight <= 0 || gl.glIsEnabled(GL_FRAMEBUFFER_SRGB)) return false;
+                || framebufferHeight <= 0) return false;
         int target = gl.glGetInteger(GL_DRAW_BUFFER0);
         if (target == GL_BACK) target = GL_BACK_LEFT;
         else if (target == GL_FRONT) target = GL_FRONT_LEFT;
         else if (target != GL_COLOR_ATTACHMENT0 || gl.glGetInteger(GL_DRAW_BUFFER1) != 0) return false;
 
+        // sRGB 开关对线性附件没有转换作用。真正需要颜色转换的目标交给宿主。
+        if (gl.glIsEnabled(GL_FRAMEBUFFER_SRGB)
+                && gl.attachmentParameter(target, GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING) != GL_LINEAR) return false;
         // 只做可往返的普通颜色复制。浮点、整数、HDR 等宿主目标不能经过 RGBA8 降精度。
         return gl.attachmentParameter(target, GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE) == GL_UNSIGNED_NORMALIZED
                 && gl.attachmentParameter(target, GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE) == 8
                 && gl.attachmentParameter(target, GL_FRAMEBUFFER_ATTACHMENT_GREEN_SIZE) == 8
                 && gl.attachmentParameter(target, GL_FRAMEBUFFER_ATTACHMENT_BLUE_SIZE) == 8
                 && gl.attachmentParameter(target, GL_FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE) == 8;
+    }
+
+    // 有些宿主会让模板测试保持开启。只有正反面都无条件通过且无法写入时，
+    // 才能把这一帧交给没有模板附件的颜色面，保留宿主的裁剪和模板副作用。
+    private boolean stencilAllowsSampling() {
+        return !gl.glIsEnabled(GL_STENCIL_TEST) || passThrough(false) && passThrough(true);
+    }
+
+    private boolean passThrough(boolean back) {
+        if (gl.glGetInteger(back ? GL_STENCIL_BACK_FUNC : GL_STENCIL_FUNC) != GL_ALWAYS) return false;
+        if (gl.glGetInteger(back ? GL_STENCIL_BACK_WRITEMASK : GL_STENCIL_WRITEMASK) == 0) return true;
+        return gl.glGetInteger(back ? GL_STENCIL_BACK_PASS_DEPTH_PASS : GL_STENCIL_PASS_DEPTH_PASS) == GL_KEEP
+            && gl.glGetInteger(back ? GL_STENCIL_BACK_PASS_DEPTH_FAIL : GL_STENCIL_PASS_DEPTH_FAIL) == GL_KEEP;
     }
 
     private void replay(int w, int h, Runnable draw) {
@@ -133,15 +153,20 @@ final class SceneMultisampling implements AutoCloseable {
             color = gl.glGenRenderbuffers();
             if (color == 0) return false;
             gl.glBindRenderbuffer(GL_RENDERBUFFER, color);
-            gl.allocateSamples(samples, w, h);
             framebuffer = gl.glGenFramebuffers();
             if (framebuffer == 0) {
                 close();
                 return false;
             }
             gl.glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
-            gl.glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
-            if (gl.glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) close();
+            // 驱动上报的全局上限不保证当前颜色格式能使用该档位。只在尺寸变化时尝试降档。
+            while (samples >= 2) {
+                gl.allocateSamples(samples, w, h);
+                gl.glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, color);
+                if (gl.glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) break;
+                samples /= 2;
+            }
+            if (samples < 2) close();
             width = w;
             height = h;
             return framebuffer != 0;
