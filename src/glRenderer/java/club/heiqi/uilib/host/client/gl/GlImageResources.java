@@ -22,6 +22,9 @@ import club.heiqi.uilib.ui.scene.paint.PaintPlan;
 public final class GlImageResources implements GlQuadRenderer.ResourceProvider, AutoCloseable {
     /** 可选绑定能力。已有第三方 GlApi 沿用基础层的双线性过滤。 */
     interface MipmapDriver extends GlApi {
+        // 仅在生成普通图片的缩略层时略微偏向较清晰的一级，保留三线性过滤。
+        float IMAGE_LOD_BIAS = -.25f;
+
         void generateMipmaps(int target);
     }
 

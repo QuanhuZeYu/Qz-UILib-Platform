@@ -8,6 +8,7 @@ import club.heiqi.uilib.ui.render.batch.OrderedQuadBatch.State;
 import club.heiqi.uilib.ui.render.batch.OrderedQuadCollector;
 import club.heiqi.uilib.ui.scene.geometry.SceneClipRegion;
 import club.heiqi.uilib.ui.scene.geometry.SceneMesh;
+import club.heiqi.uilib.ui.scene.geometry.SceneTransform;
 import club.heiqi.uilib.ui.scene.layout.LayoutBox;
 import club.heiqi.uilib.ui.scene.paint.PaintCommand;
 import club.heiqi.uilib.ui.scene.paint.PaintPlan;
@@ -163,6 +164,7 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
         }
         LinkedHashSet<GlyphKey> demand = new LinkedHashSet<>();
         for (PaintCommand command : preparation.commands) {
+            if (command.kind != PaintCommand.Kind.TEXT) continue;
             CommandFacts facts = preparation.command(command);
             clippedGlyphs += facts.clipped;
             if (facts.visibleDemand.size() <= maxDemand - demand.size()) demand.addAll(facts.visibleDemand);
@@ -424,6 +426,7 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
             for (java.util.List<PaintCommand> commands : layers) {
                 java.util.List<GlyphKey> layer = new java.util.ArrayList<>();
                 for (PaintCommand command : commands) {
+                    if (command.kind != PaintCommand.Kind.TEXT) continue;
                     CommandFacts facts = command(command);
                     if (facts.visible.empty()) continue;
                     for (GlyphKey key : facts.visibleDemand) if (remaining.remove(key)) layer.add(key);
@@ -442,32 +445,49 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
         private final java.util.Set<GlyphKey> visibleDemand;
         private TextQuads textQuads;
         final boolean plainText;
+        final double textX, textY;
         final long clipped;
         CommandFacts(Preparation preparation, PaintCommand command) {
             SceneClipRegion effective = command.effectiveClip().intersect(preparation.viewportClip);
             visible = command.kind == PaintCommand.Kind.HOST_SURFACE
                     ? effective.intersect(SceneClipRegion.rectangle(command.box).transformed(command.transform)) : effective;
-            SceneClipRegion drawClip = command.shapeClip.intersect(preparation.viewportClip);
+            SceneClipRegion drawClip = preparation.context == null ? effective : command.shapeClip;
             if (preparation.context != null
                     && (command.sceneGeometry || !command.transform.identity() || !command.shapeClip.unbounded())
                     && !visible.unbounded()) drawClip = SceneClipRegion.of(visible.mesh());
             clip = drawClip;
             int glyphCount = 0;
             boolean plain = true;
+            boolean align = command.kind == PaintCommand.Kind.TEXT && preparation.context == null
+                    && !command.transform.identity()
+                    && command.transform.b == 0 && command.transform.c == 0;
             if (command.kind == PaintCommand.Kind.TEXT && command.text != null
                     && (preparation.context != null || !visible.empty()))
                 for (TextLayout.Line line : command.text.lines()) {
                     glyphCount = Math.addExact(glyphCount, line.glyphs().size());
                     if (!line.decorations().isEmpty()) plain = false;
-                    for (TextLayout.Glyph glyph : line.glyphs()) if (glyph.xExtension != null) plain = false;
+                    for (TextLayout.Glyph glyph : line.glyphs()) {
+                        if (glyph.xExtension != null) plain = false;
+                        if (align && (glyph.paintClip.known || glyph.rasterToLayout != 1 || glyph.color)) align = false;
+                    }
                 }
             plainText = plain;
             if (glyphCount == 0) {
+                textX = 0;
+                textY = 0;
                 glyphs = java.util.Collections.emptyMap();
                 visibleKeys = java.util.Collections.emptyList();
                 visibleDemand = java.util.Collections.emptySet();
                 clipped = 0;
                 return;
+            }
+            if (align && plain) {
+                SceneTransform transform = command.transform;
+                textX = command.box.x + pixelOffset(transform.a, transform.tx, command.box.x, command.text.width);
+                textY = command.box.y + pixelOffset(transform.d, transform.ty, command.box.y, command.text.height);
+            } else {
+                textX = command.box.x;
+                textY = command.box.y;
             }
             java.util.Map<TextLayout.Glyph, GlyphKey> glyphs = new java.util.IdentityHashMap<>(glyphCount);
             java.util.List<GlyphKey> visibleKeys = new java.util.ArrayList<>(glyphCount);
@@ -479,7 +499,7 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
                     if (!glyphs.containsKey(glyph)) {
                         visibilityChecks++;
                         boolean shown = preparation.context == null
-                                ? visible(command, glyph, rectangularClip, visible)
+                                ? visible(command, glyph, rectangularClip, visible, textX, textY)
                                 : preparation.visibility().visible(command, glyph, visible);
                         glyphs.put(glyph, shown ? GlyphKey.of(glyph) : null);
                     }
@@ -494,12 +514,24 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
             this.clipped = clipped;
         }
     }
-    private static boolean visible(PaintCommand command, TextLayout.Glyph glyph, LayoutBox clip, SceneClipRegion region) {
+
+    // 在接近原生分辨率时整段共用同一位移，避免平移后的字形再次跨像素混合。
+    // 缩放在这段文字两端产生的相对偏移达到一像素时，完全沿用连续坐标。
+    private static double pixelOffset(double scale, double translation, int start, int span) {
+        double drift = Math.abs(scale - 1) * span;
+        if (span < 2 || drift >= 1) return 0;
+        double phase = translation + (scale - 1) * (start + span * .5);
+        return (Math.floor(phase + .5) - phase) * (1 - drift) / scale;
+    }
+
+    private static boolean visible(PaintCommand command, TextLayout.Glyph glyph, LayoutBox clip, SceneClipRegion region,
+            double textX, double textY) {
         InkBounds bounds = glyph.inkBounds;
         if (!bounds.known) {
             return true;
         }
-        double x = (double) command.box.x + glyph.x, y = (double) command.box.y + glyph.y;
+        double x = textX + glyph.x;
+        double y = textY + glyph.y;
         boolean shown;
         if (command.transform.identity() && command.shapeClip.unbounded())
             shown = x + bounds.left < (long) clip.x + clip.width && x + bounds.right > clip.x
@@ -758,6 +790,13 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
             } finally { geometryCommand = previous; geometryClip = previousClip; geometryVisible = previousVisible; geometryFacts = previousFacts; }
         }
         private State state(int material, long resource, long generation, LayoutBox localClip) {
+            // 页面已将局部 clip、祖先形状和视口求交。沿用同一结果，避免为每个字形重新切分圆角网格。
+            if (preparation.context == null) {
+                if (geometryCommand.transform.identity() && geometryClip.rectangular()) {
+                    return new State(material, resource, generation, geometryClip.bounds());
+                }
+                return new State(material, resource, generation, null, geometryCommand.transform, geometryClip);
+            }
             // 原scope保持world的framebuffer外部scissor，当前State处理caller XY几何。
             return new State(material, resource, generation, localClip, geometryCommand.transform, geometryClip);
         }
@@ -992,8 +1031,8 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
             if (r.width == 0 || r.height == 0) return;
             // resident bearing/尺寸属于采样face；布局位置与墨迹界已是logical单位，只映回一次。
             float ratio = glyph.rasterToLayout;
-            float x = command.box.x + glyph.x + r.bearingX * ratio,
-                    y = command.box.y + glyph.y - r.bearingY * ratio;
+            float x = (float) geometryFacts.textX + glyph.x + r.bearingX * ratio;
+            float y = (float) geometryFacts.textY + glyph.y - r.bearingY * ratio;
             float width = r.width * r.pixelScale * ratio;
             float height = r.height * r.pixelScale * ratio;
             float u0 = r.u0, v0 = r.v0, u1 = r.u1, v1 = r.v1;
@@ -1039,30 +1078,41 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
                     collectingText.quads.add(quad);
                 }
             } else {
-                // 三片目标域互斥，共享原atlas资源及Y采样；中片延伸原覆盖度列，hook/stem保持原宽。
+                // 分割点是原纹素中心。把整列交给延伸段，避免 MSAA 在接缝外推 UV 时混进相邻笔画。
                 float cut = command.box.x + glyph.x + glyph.xExtension.splitX;
                 float extra = glyph.xExtension.extraWidth;
-                float splitU = u0 + (u1 - u0) * (cut - x) / width;
-                if (cut > x)
+                // 局部裁剪可能只保留分割列的一侧，整片沿用该侧的位移和采样范围。
+                if (cut < x || cut > x + width) {
+                    float start = cut < x ? x + extra : x;
+                    collector.add(state, new Quad(start, y, width, height, u0, v0, u1, v1, r.layer, color));
+                    drawnGlyphs++;
+                    return;
+                }
+                float halfTexel = .5f * r.pixelScale * ratio;
+                float left = Math.max(x, cut - halfTexel);
+                float right = Math.min(x + width, cut + halfTexel);
+                float du = (u1 - u0) / width;
+                float splitU = u0 + du * (cut - x);
+                if (left > x)
                     collector.add(
                             state,
                             new Quad(
-                                    x, y, cut - x, height, u0, v0, splitU, v1, r.layer,
+                                    x, y, left - x, height, u0, v0, u0 + du * (left - x), v1, r.layer,
                                     color));
                 collector.add(
                         state,
                         new Quad(
-                                cut, y, extra, height, splitU, v0, splitU, v1, r.layer,
+                                left, y, right + extra - left, height, splitU, v0, splitU, v1, r.layer,
                                 color));
-                if (x + width > cut)
+                if (x + width > right)
                     collector.add(
                             state,
                             new Quad(
-                                    cut + extra,
+                                    right + extra,
                                     y,
-                                    x + width - cut,
+                                    x + width - right,
                                     height,
-                                    splitU,
+                                    u0 + du * (right - x),
                                     v0,
                                     u1,
                                     v1,

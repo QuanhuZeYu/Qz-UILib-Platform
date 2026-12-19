@@ -350,6 +350,7 @@ public final class Lwjgl3GlApi implements SceneMultisampling.Driver, GlImageReso
     @Override
     public void generateMipmaps(int target) {
         org.lwjgl.opengl.GL30C.glGenerateMipmap(target);
+        org.lwjgl.opengl.GL11C.glTexParameterf(target, org.lwjgl.opengl.GL14C.GL_TEXTURE_LOD_BIAS, IMAGE_LOD_BIAS);
     }
 
     public void glTexImage2D(int a, int b, int c, int d, int e, int f, int g, int h, ByteBuffer i) {

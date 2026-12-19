@@ -39,6 +39,7 @@ public final class NativeFontFace implements FontFace {
     private long faceAddress;
     private long font;
     private final float pixelScale;
+    private final int rasterHeight;
     private final FontMetrics metrics;
     private java.util.BitSet topAccentGlyphs;
     private final java.util.Map<Integer, InkBounds> radicalBars =
@@ -125,6 +126,7 @@ public final class NativeFontFace implements FontFace {
                 pixelScale = emSize / strikeEm;
             }
             FT_Size_Metrics m = face.size().metrics();
+            rasterHeight = m.y_ppem() & 65535;
             metrics =
                     new FontMetrics(
                             m.ascender() / 64.0f * pixelScale,
@@ -674,7 +676,8 @@ public final class NativeFontFace implements FontFace {
                         face, glyphId, FreeType.FT_LOAD_DEFAULT | FreeType.FT_LOAD_COLOR),
                 "FT_Load_Glyph");
         FT_GlyphSlot slot = face.glyph();
-        if (slot.format() != FreeType.FT_GLYPH_FORMAT_BITMAP) {
+        boolean outline = slot.format() != FreeType.FT_GLYPH_FORMAT_BITMAP;
+        if (outline) {
             NativeFontService.check(
                     FreeType.FT_Render_Glyph(slot, FreeType.FT_RENDER_MODE_NORMAL),
                     "FT_Render_Glyph");
@@ -683,7 +686,8 @@ public final class NativeFontFace implements FontFace {
                         slot.bitmap(),
                         slot.bitmap_left() * pixelScale,
                         slot.bitmap_top() * pixelScale,
-                        pixelScale)
+                        pixelScale,
+                        outline ? rasterHeight : 0)
                 .styled(style);
     }
 
