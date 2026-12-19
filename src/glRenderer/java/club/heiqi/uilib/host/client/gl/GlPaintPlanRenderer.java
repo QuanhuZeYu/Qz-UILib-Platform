@@ -156,7 +156,9 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
     private java.util.Set<GlyphKey> collectVisibleDemand(Preparation preparation) {
         pendingPreparation = preparation;
         if (preparation.commands.size() == 1) {
-            CommandFacts facts = preparation.command(preparation.commands.get(0));
+            PaintCommand only = preparation.commands.get(0);
+            if (only.kind != PaintCommand.Kind.TEXT) return java.util.Collections.emptySet();
+            CommandFacts facts = preparation.command(only);
             if (facts.visibleDemand.size() <= maxDemand) {
                 clippedGlyphs += facts.clipped;
                 return facts.visibleDemand;
@@ -390,8 +392,13 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
                         || command.kind == PaintCommand.Kind.PATH || command.kind == PaintCommand.Kind.IMAGE) needsSolid = true;
                 if (command.text != null) for (TextLayout.Line line : command.text.lines())
                     if (!line.decorations().isEmpty()) needsSolid = true;
-                command(command);
+                if (!plainRectangle(command)) command(command);
             }
+        }
+        // 圆角的一行覆盖片共用矩形裁剪，不必为每片建立字形与形状准备记录。
+        boolean plainRectangle(PaintCommand command) {
+            return context == null && command.kind == PaintCommand.Kind.RECT
+                    && command.transform.identity() && command.shapeClip.unbounded();
         }
         boolean matches(PaintPlan plan, LayoutBox viewport, FontRenderContext context) {
             return this.plan == plan && this.context == context
@@ -725,7 +732,8 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
         private GlQuadRenderer.Scope scope;
         private OrderedQuadCollector collector;
         private PaintCommand geometryCommand;
-        private SceneClipRegion geometryClip, geometryVisible;
+        private SceneClipRegion geometryClip;
+        private State lastRectangularState;
         private CommandFacts geometryFacts;
         private TextQuads collectingText;
         private GlGlyphAtlas.Stats glyphResources;
@@ -769,13 +777,18 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
             if (command.kind == PaintCommand.Kind.HOST_SURFACE) collector.flush();
             // Core已将子片段映射到同一页面空间，嵌套回放仅切换当前命令。
             PaintCommand previous = geometryCommand;
-            SceneClipRegion previousClip = geometryClip, previousVisible = geometryVisible;
+            SceneClipRegion previousClip = geometryClip;
             CommandFacts previousFacts = geometryFacts;
             try {
                 geometryCommand = command;
+                if (preparation.plainRectangle(command)) {
+                    geometryClip = command.effectiveClip().intersect(preparation.viewportClip);
+                    if (!geometryClip.empty()) drawRect(command, command.clip);
+                    return;
+                }
                 geometryFacts = preparation.command(command);
-                geometryClip = geometryFacts.clip; geometryVisible = geometryFacts.visible;
-                if (geometryVisible.empty()) return;
+                geometryClip = geometryFacts.clip;
+                if (geometryFacts.visible.empty()) return;
                 LayoutBox clip = command.clip;
                 switch (command.kind) {
                     case RECT: drawRect(command, clip); break;
@@ -787,13 +800,24 @@ public final class GlPaintPlanRenderer implements AutoCloseable {
                     case IMAGE_BRANCH_OVERLAY: drawImageBranchOverlay(command); break;
                     case TEXT: drawText(command, clip); break;
                 }
-            } finally { geometryCommand = previous; geometryClip = previousClip; geometryVisible = previousVisible; geometryFacts = previousFacts; }
+            } finally {
+                geometryCommand = previous;
+                geometryClip = previousClip;
+                geometryFacts = previousFacts;
+            }
         }
         private State state(int material, long resource, long generation, LayoutBox localClip) {
             // 页面已将局部 clip、祖先形状和视口求交。沿用同一结果，避免为每个字形重新切分圆角网格。
             if (preparation.context == null) {
                 if (geometryCommand.transform.identity() && geometryClip.rectangular()) {
-                    return new State(material, resource, generation, geometryClip.bounds());
+                    LayoutBox bounds = geometryClip.bounds();
+                    State last = lastRectangularState;
+                    if (last == null || last.material != material || last.resource != resource
+                            || last.generation != generation
+                            || !club.heiqi.uilib.ui.scene.layout.SceneGeometryView.sameBox(last.clip, bounds)) {
+                        lastRectangularState = new State(material, resource, generation, bounds);
+                    }
+                    return lastRectangularState;
                 }
                 return new State(material, resource, generation, null, geometryCommand.transform, geometryClip);
             }
