@@ -23,7 +23,7 @@ node tools/uilib-baseline.mjs --repository build/ci/baseline
 | 在已有宿主中绘制文字与界面 | `font-adapter`、`gl-renderer`，按宿主选择 `lwjgl2-adapter` 或 `lwjgl3-adapter` |
 | 音视频播放 | `media-adapter` |
 
-从 Maven Central 使用桌面宿主时，请选 `5.0.0-beta5`。`5.0.0-beta6` 使用下面的 GitHub Maven ZIP。
+从 Maven Central 使用桌面宿主时，请选 `5.0.0-beta5`。`5.0.0-beta7` 使用下面的 GitHub Maven ZIP。
 
 ```kotlin
 repositories {
@@ -35,12 +35,12 @@ dependencies {
 }
 ```
 
-Java 8 项目使用适配器的 `java8` 分类制品，关闭传递依赖，并显式引入匹配的 `core:java8`。使用 `5.0.0-beta6` 时请将以下两个 ZIP 解压到同一个本地 Maven 仓库，再将示例中的 `mavenCentral()` 改为 `maven { url = uri("本地仓库目录") }`，依赖版本改为 `5.0.0-beta6`： [Core Maven ZIP](https://github.com/QuanhuZeYu/Qz-UILib-Core/releases/download/5.0.0-beta6/qz-uilib-core-5.0.0-beta6-maven.zip) 和 [Platform Maven ZIP](https://github.com/QuanhuZeYu/Qz-UILib-Platform/releases/download/5.0.0-beta6/qz-uilib-platform-5.0.0-beta6-maven.zip)。
+Java 8 项目使用适配器的 `java8` 分类制品，关闭传递依赖，并显式引入匹配的 `core:java8`。使用 `5.0.0-beta7` 时请将以下两个 ZIP 解压到同一个本地 Maven 仓库，再将示例中的 `mavenCentral()` 改为 `maven { url = uri("本地仓库目录") }`，依赖版本改为 `5.0.0-beta7`： [Core Maven ZIP](https://github.com/QuanhuZeYu/Qz-UILib-Core/releases/download/5.0.0-beta7/qz-uilib-core-5.0.0-beta7-maven.zip) 和 [Platform Maven ZIP](https://github.com/QuanhuZeYu/Qz-UILib-Platform/releases/download/5.0.0-beta7/qz-uilib-platform-5.0.0-beta7-maven.zip)。
 
 ## 构建与验证
 
 沿用上面的 `-PuilibRepository=<URI>`。`build` 完成构建，`desktopDeviceVerify -PdeviceCheck=host` 在真实窗口中检查字形、输入和配置重载。`publishWorkspace` 将本仓制品写入指定的本地 Maven 仓库。
 
-[5.0.0-beta6 更新说明](.changelogs/5.0.0-beta6.md) · [桌面规格](specs/host/2026-10-11-uilib-desktop-spec.md) · [桌面任务](gradle/desktop.gradle) · [原生依赖](gradle/native-runtime.gradle) · [构建](build.gradle)
+[5.0.0-beta7 更新说明](.changelogs/5.0.0-beta7.md) · [桌面规格](specs/host/2026-10-11-uilib-desktop-spec.md) · [桌面任务](gradle/desktop.gradle) · [原生依赖](gradle/native-runtime.gradle) · [构建](build.gradle)
 
 [发行记录](https://github.com/QuanhuZeYu/Qz-UILib-Platform/releases) · [MIT](LICENSE) · [第三方许可](THIRD-PARTY-NOTICES.md)
