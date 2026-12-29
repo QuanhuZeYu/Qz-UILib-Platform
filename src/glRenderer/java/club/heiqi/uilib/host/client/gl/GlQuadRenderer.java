@@ -451,7 +451,7 @@ public final class GlQuadRenderer implements AutoCloseable {
             staging.clear();
             for (Quad q : batch.quads()) quad(q, q.layer);
             staging.flip();
-            gl.glBufferSubData(GL_ARRAY_BUFFER, 0, staging);
+            GlVertexProducer.uploadBatch(gl, staging);
             uploads++;
             bytes += staging.remaining();
             for (Draw draw : batch.draws()) {
@@ -527,7 +527,7 @@ public final class GlQuadRenderer implements AutoCloseable {
                     quad(batch.quads().get(i), selector);
             }
             staging.flip();
-            gl.glBufferSubData(GL_ARRAY_BUFFER, 0, staging);
+            GlVertexProducer.uploadBatch(gl, staging);
             uploads++;
             bytes += staging.remaining();
             bindSecondTexture(second.id);

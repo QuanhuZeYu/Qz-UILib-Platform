@@ -2,8 +2,8 @@ package club.heiqi.uilib.host.client.gl;
 
 import java.nio.ByteBuffer;
 
-/** LWJGL3 宿主 binding；具体加载器的逐类转换标记由消费方装配。 */
-public final class Lwjgl3GlApi implements SceneMultisampling.Driver, GlImageResources.MipmapDriver {
+/** LWJGL3 绑定。虚拟化 GL 的宿主可覆写受影响的状态查询，原生调用仍由此类统一承载。 */
+public class Lwjgl3GlApi implements SceneMultisampling.Driver, GlImageResources.MipmapDriver {
     // 矩阵上传使用共同的direct-buffer签名。Angelica2.2.10把glUniformMatrix4fv映射到
     // GLSM.glUniformMatrix4，但只提供FloatBuffer重载，float[]重载会在实机链接失败。
     private final java.nio.FloatBuffer matrix =
